@@ -33,6 +33,7 @@ Jenkins 192.168.113.102:8080  --轮询 GitHub--> 构建 --> ssh/scp 部署 FE1/F
 ## 自动化发布（Jenkins 轮询）
 - Jenkinsfile：`triggers { pollSCM('*/1 * * * *') }`；stages = Build Backend(mvn package) → Build Frontend(npm ci/build) → Deploy Backend(scp jar + systemctl restart) → Deploy Frontend(scp dist + nginx reload) → Health Check。
 - 因 Jenkins 位于 NAT 内网、GitHub webhook 无法直达，采用 **SCM 轮询（≤1 分钟延迟）** 替代 webhook；不暴露公网端口、不改云安全组/frp。
+- **出站限制**：Jenkins 容器直连 github.com:443 被阻；SCM 源改用可达代理 `https://ghfast.top/https://github.com/<owner>/<repo>.git`（gitclone.com 实测 504 不可用）。Maven 中央仓库与 npmmirror 可达，无需额外镜像。
 - 部署脚本：deploy/deploy-backend.sh、deploy-frontend.sh、healthcheck.sh（FE / 200、FE /api 401、BE 8080 401）。
 - 首次/手动部署可直接跑上述脚本（宿主机或 Jenkins 均可）。
 
