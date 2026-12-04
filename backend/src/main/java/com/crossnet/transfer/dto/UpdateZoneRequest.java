@@ -11,5 +11,11 @@ public record UpdateZoneRequest(
         @Size(max = 200, message = "描述过长")
         String description,
 
-        Boolean enabled) {
+        Boolean enabled,
+
+        @Size(max = 2000, message = "IP 段过长")
+        String ipRanges,
+
+        @Size(max = 2000, message = "排除 IP 段过长")
+        String excludeRanges) {
 }

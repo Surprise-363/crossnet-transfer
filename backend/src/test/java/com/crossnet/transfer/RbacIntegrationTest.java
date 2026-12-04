@@ -36,6 +36,15 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 class RbacIntegrationTest {
 
     private static final String AUTH = "Authorization";
+    private static final String XFF = "X-Forwarded-For";
+    private static final Map<String, String> IP_BY_USERNAME = Map.of(
+            "alice", "192.168.113.50",
+            "approver", "192.168.113.51",
+            "admin", "192.168.113.52",
+            "bob", "192.168.3.50",
+            "carol", "192.168.3.51");
+
+    private final Map<String, String> tokenIp = new HashMap<>();
 
     @Autowired
     private MockMvc mvc;
@@ -236,7 +245,7 @@ class RbacIntegrationTest {
                 "displayName", "内网用户2",
                 "roleCode", "USER",
                 "zoneCode", "INNER"));
-        assertEquals(400, status(post("/api/tasks").header(AUTH, bearer(alice))
+        assertEquals(400, status(post("/api/tasks").header(AUTH, bearer(alice)).header(XFF, tokenIp.get(alice))
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(objectMapper.writeValueAsString(taskRequest(inner2.path("id").asLong())))));
 
@@ -325,24 +334,26 @@ class RbacIntegrationTest {
                                 Map.of("username", username, "password", password))))
                 .andReturn();
         assertEquals(200, result.getResponse().getStatus(), "login " + username);
-        return readData(result).path("token").asText();
+        String token = readData(result).path("token").asText();
+        tokenIp.put(token, IP_BY_USERNAME.getOrDefault(username, "192.168.113.50"));
+        return token;
     }
 
     private JsonNode getJson(String path, String token) throws Exception {
-        MvcResult result = mvc.perform(get(path).header(AUTH, bearer(token))).andReturn();
+        MvcResult result = mvc.perform(get(path).header(AUTH, bearer(token)).header(XFF, tokenIp.get(token))).andReturn();
         assertEquals(200, result.getResponse().getStatus(), "GET " + path);
         return readData(result);
     }
 
     private JsonNode getJsonWithKeyword(String path, String token, String keyword) throws Exception {
-        MvcResult result = mvc.perform(get(path).header(AUTH, bearer(token))
+        MvcResult result = mvc.perform(get(path).header(AUTH, bearer(token)).header(XFF, tokenIp.get(token))
                 .param("keyword", keyword).param("page", "1").param("size", "50")).andReturn();
         assertEquals(200, result.getResponse().getStatus(), "GET " + path);
         return readData(result);
     }
 
     private JsonNode postJson(String path, String token, Object body) throws Exception {
-        MvcResult result = mvc.perform(post(path).header(AUTH, bearer(token))
+        MvcResult result = mvc.perform(post(path).header(AUTH, bearer(token)).header(XFF, tokenIp.get(token))
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(objectMapper.writeValueAsString(body))).andReturn();
         assertEquals(200, result.getResponse().getStatus(), "POST " + path);
@@ -350,7 +361,7 @@ class RbacIntegrationTest {
     }
 
     private JsonNode putJson(String path, String token, Object body) throws Exception {
-        MvcResult result = mvc.perform(put(path).header(AUTH, bearer(token))
+        MvcResult result = mvc.perform(put(path).header(AUTH, bearer(token)).header(XFF, tokenIp.get(token))
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(objectMapper.writeValueAsString(body))).andReturn();
         assertEquals(200, result.getResponse().getStatus(), "PUT " + path);

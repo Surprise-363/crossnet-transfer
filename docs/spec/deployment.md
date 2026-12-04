@@ -37,6 +37,13 @@ Jenkins 192.168.113.102:8080  --轮询 GitHub--> 构建 --> ssh/scp 部署 FE1/F
 - 部署脚本：deploy/deploy-backend.sh、deploy-frontend.sh、healthcheck.sh（FE / 200、FE /api 401、BE 8080 401）。
 - 首次/手动部署可直接跑上述脚本（宿主机或 Jenkins 均可）。
 
+## IP 区域与可信代理（XFF）
+- 区域按 CIDR 划分，种子网段：INNER=`192.168.113.0/24`、OUTER=`192.168.3.0/24`（启动时 RbacInitializer 对 ip_ranges 为空的内置区域补齐）。区域允许重叠；登录不限制 IP 段。
+- 后端 `app.security.trusted-proxies` 默认 `127.0.0.1/32,192.168.113.103/32,192.168.113.104/32`（即两台 nginx FE）。仅当 `remoteAddr` 命中可信代理时才采信 `X-Forwarded-For` 第一个值，否则用 `remoteAddr`，防止客户端伪造 XFF 绕过区域/下载限制。可经 `/admin/config` 或环境变量 `TRUSTED_PROXIES` 覆盖。
+- **nginx 必须透传真实客户端 IP**：`/api/` 反代处设置 `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`（并保留 `X-Real-IP`）。否则后端看到的仍是 nginx IP，所有用户会被解析到同一区域。
+- 直连后端（开发/验收，remoteAddr=127.0.0.1）在可信代理内，故 `scripts/e2e-test.mjs` 用 per-user `X-Forwarded-For`（内网账号 192.168.113.5x、外网账号 192.168.3.5x）模拟不同区域客户端。
+- 下载校验：下载者当前 IP 解析区域必须包含任务目标区域，否则 403；跨节点下载仍依赖 NFS 共享存储。
+
 ## 验证
 - healthcheck.sh 全绿：FE1/FE2 / =200、/api/auth/me=401；BE1/BE2:8080=401。
 - 共享存储验证：BE1 写入文件 BE2 可见（NFS）。

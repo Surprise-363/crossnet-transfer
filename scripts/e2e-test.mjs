@@ -10,6 +10,17 @@ const BASE = process.env.API_BASE || 'http://127.0.0.1:8080/api'
 let passed = 0
 let failed = 0
 
+// 直连后端时 remoteAddr=127.0.0.1 在可信代理内，故 X-Forwarded-For 生效。
+// 内网账号 alice/approver/admin 用 192.168.113.5x，外网账号 bob/carol 用 192.168.3.5x。
+const IP_BY_USERNAME = {
+  alice: '192.168.113.50',
+  approver: '192.168.113.51',
+  admin: '192.168.113.52',
+  bob: '192.168.3.50',
+  carol: '192.168.3.51'
+}
+const tokenIp = new Map()
+
 function check(name, cond, extra = '') {
   if (cond) {
     passed++
@@ -20,9 +31,13 @@ function check(name, cond, extra = '') {
   }
 }
 
-async function api(path, { method = 'GET', token, body, form } = {}) {
+async function api(path, { method = 'GET', token, body, form, ip } = {}) {
   const headers = {}
-  if (token) headers.Authorization = `Bearer ${token}`
+  if (token) {
+    headers.Authorization = `Bearer ${token}`
+    const clientIp = ip || tokenIp.get(token)
+    if (clientIp) headers['X-Forwarded-For'] = clientIp
+  }
   let payload
   if (form) {
     payload = form
@@ -44,7 +59,9 @@ async function api(path, { method = 'GET', token, body, form } = {}) {
 }
 
 async function login(username, password) {
-  return api('/auth/login', { method: 'POST', body: { username, password } })
+  const result = await api('/auth/login', { method: 'POST', body: { username, password } })
+  if (result?.token) tokenIp.set(result.token, IP_BY_USERNAME[username] || '192.168.113.50')
+  return result
 }
 
 function sha256(buf) {
@@ -83,6 +100,22 @@ try {
   const bobOption = options.find((u) => u.username === 'bob')
   check('接收人列表包含 bob', Boolean(bobOption))
 
+  // IP 驱动通道：alice（内网 IP）只看到 INNER→OUTER；bob（外网 IP）只看到 OUTER→INNER
+  const aliceChannels = await api('/channels', { token: alice.token })
+  check('alice 通道为 INNER→OUTER', aliceChannels.zones.some((z) => z.code === 'INNER')
+    && aliceChannels.channels.length === 1
+    && aliceChannels.channels[0].srcCode === 'INNER'
+    && aliceChannels.channels[0].dstCode === 'OUTER',
+  JSON.stringify(aliceChannels))
+  const bobChannels = await api('/channels', { token: bob.token })
+  check('bob 通道为 OUTER→INNER', bobChannels.channels.length === 1
+    && bobChannels.channels[0].srcCode === 'OUTER'
+    && bobChannels.channels[0].dstCode === 'INNER',
+  JSON.stringify(bobChannels))
+  const dstReceivers = await api('/users/options?zone=OUTER', { token: alice.token })
+  check('按目标区域过滤接收人仅含外网用户', dstReceivers.length > 0
+    && dstReceivers.every((u) => u.zone === 'OUTER'))
+
   // 2. 12MB 测试文件 + 分片中断/续传
   const fileBuffer = crypto.randomBytes(12 * 1024 * 1024 + 12345)
   const fileSha = sha256(fileBuffer)
@@ -95,6 +128,8 @@ try {
     body: {
       title: 'E2E 断点续传测试',
       receiverId: bobOption.id,
+      srcZoneCode: 'INNER',
+      dstZoneCode: 'OUTER',
       remark: '自动化端到端测试',
       fileName: 'e2e-transfer-test.bin',
       fileSize: fileBuffer.length,
@@ -105,6 +140,7 @@ try {
     }
   })
   check('创建传输任务成功', task.id > 0 && task.status === 'DRAFT')
+  check('任务源区域来自 IP 解析（INNER）', task.senderZone === 'INNER' && task.receiverZone === 'OUTER')
   check('分片数量正确', task.totalChunks === totalChunks, `total=${task.totalChunks}, expected=${totalChunks}`)
 
   const init1 = await api(`/tasks/${task.id}/upload/init`, { method: 'POST', token: alice.token })
@@ -194,6 +230,15 @@ try {
   check('时间轴覆盖关键节点', ['CREATED', 'UPLOAD_COMPLETED', 'SUBMITTED', 'DELEGATED',
     'APPROVED', 'TRANSFERRED', 'RECEIVED'].every((type) => eventTypes.includes(type)))
 
+  // 下载 IP 校验：bob 改用内网 IP（不属目标区域 OUTER）应被拒（此时下载次数仍为 0）
+  let bobWrongIpBlocked = false
+  try {
+    await api(`/tasks/${task.id}/download`, { token: bob.token, ip: '192.168.113.50' })
+  } catch {
+    bobWrongIpBlocked = true
+  }
+  check('下载者 IP 不属目标区域时被拒', bobWrongIpBlocked)
+
   const downloaded = await api(`/tasks/${task.id}/download`, { token: bob.token })
   check('下载文件大小一致', downloaded.length === fileBuffer.length,
     `got ${downloaded.length}, expected ${fileBuffer.length}`)
@@ -214,6 +259,8 @@ try {
     body: {
       title: 'E2E 驳回重提测试',
       receiverId: bobOption.id,
+      srcZoneCode: 'INNER',
+      dstZoneCode: 'OUTER',
       remark: '测试驳回与重新提交',
       fileName: 'e2e-reject-test.bin',
       fileSize: fileBuffer.length,
@@ -279,6 +326,8 @@ try {
       body: {
         title: 'E2E 类型拦截测试',
         receiverId: bobOption.id,
+        srcZoneCode: 'INNER',
+        dstZoneCode: 'OUTER',
         fileName: 'malware.exe',
         fileSize: 128,
         fileSha256: 'a'.repeat(64),
@@ -297,6 +346,8 @@ try {
     body: {
       title: 'E2E 取消测试',
       receiverId: bobOption.id,
+      srcZoneCode: 'INNER',
+      dstZoneCode: 'OUTER',
       fileName: 'e2e-cancel.bin',
       fileSize: fileBuffer.length,
       fileSha256: fileSha,

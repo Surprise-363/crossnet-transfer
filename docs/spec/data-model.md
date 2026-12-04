@@ -108,11 +108,11 @@ erDiagram
 
 - `sys_config(config_key UK, config_value, description, group_name)`：运行时配置覆盖。
 - `sys_role(code UK, name, builtin, enabled)` + `sys_permission(code UK, name, group_name)` + `sys_role_permission`：动态角色/权限点。
-- `sys_zone(code UK, name, builtin, enabled)`：动态区域。
+- `sys_zone(code UK, name, builtin, enabled, ip_ranges, exclude_ranges)`：动态区域；`ip_ranges`/`exclude_ranges` 为 CIDR 列表（逗号分隔，允许区域间重叠），用于按登录 IP 解析归属区域。内置种子 INNER=`192.168.113.0/24`、OUTER=`192.168.3.0/24`，启动时对 ip_ranges 为空的内置区域补齐。
 - `sys_user.role_id / zone_id` 外键替代旧 role/zone 枚举列（启动时 RbacInitializer 迁移旧列）。
 - `flow_definition(code UK, enabled, builtin)` + `flow_node(node_order, approver_type, approver_value, sign_type)`。
 - `task_flow_instance(task_id, flow_id, current_node_order, status)` + `task_flow_node_instance(instance_id, node_order, status, approved_by, ...)`。
-- `transfer_task.flow_code` 可空；sender_zone/receiver_zone 为区域 code 字符串快照。
+- `transfer_task.flow_code` 可空；`sender_zone` 为创建时登录 IP 解析出的源区域 code 快照（不再取发送者账号 zone），`receiver_zone` 为目标区域 code 快照（须等于接收人账号 zone）。
 - `sys_job(code UK, interval_ms, enabled, last_run_at, last_status)` + `sys_job_log(job_code, status, trigger_type, ...)`。
 - `mail_record.retry_count / next_retry_at`：自动重发退避。
 - 枚举 Role/NetworkZone 已删除，鉴权改权限点（PermissionCodes）。
@@ -159,14 +159,15 @@ stateDiagram-v2
 3. `REJECTED` 时 `review_comment` 非空。
 4. 每次通过/驳回都追加一条 `approval_record`；任务表的 reviewer/comment 仅保留最近一次。
 5. 分片大小：非末片 = chunk_size；末片 = file_size - chunk_size*(total-1)。
-6. 发送方与接收方 `zone` 不同；`sender_id != receiver_id`。
-7. `file_sha256` 为 64 位小写十六进制；合片哈希必须与之相等。
-8. 高危扩展名不得创建任务；合片后真实 MIME 命中可执行类型必须拦截并清理文件。
-9. `max_downloads=0` 表示不限；否则 `download_count < max_downloads` 才允许下载；`expire_at` 为空表示长期有效。
-10. `assigned_approver_id` 为空表示待认领；非空时仅该审批人或管理员可审批/驳回/再次转审。
-11. 提交与转审都会重置 `approval_due_at` 并清空 `last_reminder_at`；同一提醒间隔内不重复提醒。
-12. 每次转审追加 `approval_record(action=DELEGATE)`；最终决策仍追加 APPROVE/REJECT。
-13. 邮件发送记录只记录实际尝试（启用且有收件人）；模板停用记为 SKIPPED，SMTP 失败记为 FAILED。
+6. 传输通道为有序区域对：`sender_zone != receiver_zone`；`sender_id != receiver_id`。`sender_zone` 必须由创建时登录 IP 解析得到（IP 不在任何区域禁止创建）；`receiver_zone` 必须等于接收人账号区域且区域启用。
+7. 下载者当前 IP 解析出的区域必须包含 `receiver_zone`，否则禁止下载（403）；`permissions.canDownload` 与该判定一致。
+8. `file_sha256` 为 64 位小写十六进制；合片哈希必须与之相等。
+9. 高危扩展名不得创建任务；合片后真实 MIME 命中可执行类型必须拦截并清理文件。
+10. `max_downloads=0` 表示不限；否则 `download_count < max_downloads` 才允许下载；`expire_at` 为空表示长期有效。
+11. `assigned_approver_id` 为空表示待认领；非空时仅该审批人或管理员可审批/驳回/再次转审。
+12. 提交与转审都会重置 `approval_due_at` 并清空 `last_reminder_at`；同一提醒间隔内不重复提醒。
+13. 每次转审追加 `approval_record(action=DELEGATE)`；最终决策仍追加 APPROVE/REJECT。
+14. 邮件发送记录只记录实际尝试（启用且有收件人）；模板停用记为 SKIPPED，SMTP 失败记为 FAILED。
 
 ## 5. 索引与容量
 

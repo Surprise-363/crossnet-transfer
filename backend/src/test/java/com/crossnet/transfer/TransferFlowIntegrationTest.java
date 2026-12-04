@@ -42,6 +42,15 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class TransferFlowIntegrationTest {
 
     private static final String AUTH = "Authorization";
+    private static final String XFF = "X-Forwarded-For";
+    private static final Map<String, String> IP_BY_USERNAME = Map.of(
+            "alice", "192.168.113.50",
+            "approver", "192.168.113.51",
+            "admin", "192.168.113.52",
+            "bob", "192.168.3.50",
+            "carol", "192.168.3.51");
+
+    private final Map<String, String> tokenIp = new HashMap<>();
 
     static final Path STORAGE_DIR = createTempDir();
 
@@ -125,6 +134,7 @@ class TransferFlowIntegrationTest {
 
         MvcResult forbidden = mvc.perform(post("/api/tasks/{id}/approve", taskId)
                         .header(AUTH, bearer(alice))
+                        .header(XFF, tokenIp.get(alice))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{}"))
                 .andReturn();
@@ -140,6 +150,7 @@ class TransferFlowIntegrationTest {
 
         MvcResult afterDelegate = mvc.perform(post("/api/tasks/{id}/approve", taskId)
                         .header(AUTH, bearer(approver))
+                        .header(XFF, tokenIp.get(approver))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{}"))
                 .andReturn();
@@ -157,7 +168,8 @@ class TransferFlowIntegrationTest {
         assertTrue(counts.path("handled").asLong() >= 1);
 
         MvcResult carolDownload = mvc.perform(get("/api/tasks/{id}/download", taskId)
-                        .header(AUTH, bearer(carol)))
+                        .header(AUTH, bearer(carol))
+                        .header(XFF, tokenIp.get(carol)))
                 .andReturn();
         assertEquals(403, carolDownload.getResponse().getStatus());
 
@@ -171,13 +183,15 @@ class TransferFlowIntegrationTest {
                 "DELEGATED", "APPROVED", "TRANSFERRED", "RECEIVED")));
 
         MvcResult download = mvc.perform(get("/api/tasks/{id}/download", taskId)
-                        .header(AUTH, bearer(bob)))
+                        .header(AUTH, bearer(bob))
+                        .header(XFF, tokenIp.get(bob)))
                 .andExpect(status().isOk())
                 .andReturn();
         assertArrayEquals(file, download.getResponse().getContentAsByteArray());
 
         MvcResult exceeded = mvc.perform(get("/api/tasks/{id}/download", taskId)
-                        .header(AUTH, bearer(bob)))
+                        .header(AUTH, bearer(bob))
+                        .header(XFF, tokenIp.get(bob)))
                 .andReturn();
         assertEquals(403, exceeded.getResponse().getStatus());
 
@@ -191,7 +205,8 @@ class TransferFlowIntegrationTest {
         assertTrue(overview.path("daily").size() >= 1);
         assertTrue(overview.path("statusCounts").size() >= 1);
 
-        MvcResult forbiddenStats = mvc.perform(get("/api/stats/overview").header(AUTH, bearer(alice)))
+        MvcResult forbiddenStats = mvc.perform(get("/api/stats/overview").header(AUTH, bearer(alice))
+                        .header(XFF, tokenIp.get(alice)))
                 .andReturn();
         assertEquals(403, forbiddenStats.getResponse().getStatus());
     }
@@ -217,6 +232,7 @@ class TransferFlowIntegrationTest {
 
         MvcResult blocked = mvc.perform(post("/api/tasks")
                         .header(AUTH, bearer(alice))
+                        .header(XFF, tokenIp.get(alice))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(create)))
                 .andReturn();
@@ -243,18 +259,20 @@ class TransferFlowIntegrationTest {
                                 Map.of("username", username, "password", password))))
                 .andExpect(status().isOk())
                 .andReturn();
-        return readData(result).path("token").asText();
+        String token = readData(result).path("token").asText();
+        tokenIp.put(token, IP_BY_USERNAME.getOrDefault(username, "192.168.113.50"));
+        return token;
     }
 
     private JsonNode getJson(String path, String token) throws Exception {
-        MvcResult result = mvc.perform(get(path).header(AUTH, bearer(token)))
+        MvcResult result = mvc.perform(get(path).header(AUTH, bearer(token)).header(XFF, tokenIp.get(token)))
                 .andExpect(status().isOk())
                 .andReturn();
         return readData(result);
     }
 
     private JsonNode postJson(String path, String token, Object body) throws Exception {
-        var request = post(path).header(AUTH, bearer(token));
+        var request = post(path).header(AUTH, bearer(token)).header(XFF, tokenIp.get(token));
         if (body != null) {
             request.contentType(MediaType.APPLICATION_JSON)
                     .content(objectMapper.writeValueAsString(body));
@@ -278,7 +296,8 @@ class TransferFlowIntegrationTest {
                 MediaType.APPLICATION_OCTET_STREAM_VALUE, chunk);
         mvc.perform(multipart("/api/tasks/{id}/upload/chunks/{index}", taskId, index)
                         .file(part)
-                        .header(AUTH, bearer(token)))
+                        .header(AUTH, bearer(token))
+                        .header(XFF, tokenIp.get(token)))
                 .andExpect(status().isOk());
     }
 

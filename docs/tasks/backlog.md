@@ -30,6 +30,7 @@
 | T-019 | B 期：角色/区域动态化 + 权限点鉴权 | done | SysRole/SysZone/权限点、旧库迁移、角色/区域管理页；权限回收即时生效 |
 | T-020 | C 期：审批流引擎 + 定时任务 + 邮件自动重发 | done | 多级流程逐节点推进、任务启停/周期/日志、FAILED 退避重试；会签 ALL 暂按 ANY（见 T-104） |
 | T-101 | AI 原生开发流程改造（本任务） | done | AGENTS/spec/ADR/tasks/verify 脚本就绪 |
+| T-021 | IP 驱动区域 + 传输通道 | done | SysZone ipRanges/excludeRanges、IpUtil/ClientIpResolver（可信代理 XFF）、/api/channels、创建源区域取自 IP、下载 IP 属目标区域校验；IpUtilTest + ChannelIpIntegrationTest + 既有集成/E2E 更新（per-user XFF、srcZoneCode/dstZoneCode） |
 
 ## 后续候选（todo）
 

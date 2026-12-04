@@ -141,22 +141,31 @@ public class RbacInitializer implements CommandLineRunner {
     }
 
     private void seedZones() {
-        seedZone("INNER", "内网", "内部网络区域");
-        seedZone("OUTER", "外网", "外部网络区域");
+        seedZone("INNER", "内网", "内部网络区域", "192.168.113.0/24");
+        seedZone("OUTER", "外网", "外部网络区域", "192.168.3.0/24");
     }
 
-    private void seedZone(String code, String name, String description) {
-        if (zoneRepository.existsByCode(code)) {
+    private void seedZone(String code, String name, String description, String ipRanges) {
+        var existing = zoneRepository.findByCode(code);
+        if (existing.isPresent()) {
+            SysZone zone = existing.get();
+            // 对已存在但 ipRanges 为空的内置区域补齐默认网段（幂等）。
+            if (zone.isBuiltin() && (zone.getIpRanges() == null || zone.getIpRanges().isBlank())) {
+                zone.setIpRanges(ipRanges);
+                zoneRepository.save(zone);
+                log.info("已补齐内置区域 {} 的 IP 段 {}", code, ipRanges);
+            }
             return;
         }
         SysZone zone = new SysZone();
         zone.setCode(code);
         zone.setName(name);
         zone.setDescription(description);
+        zone.setIpRanges(ipRanges);
         zone.setBuiltin(true);
         zone.setEnabled(true);
         zoneRepository.save(zone);
-        log.info("已初始化内置区域 {}", code);
+        log.info("已初始化内置区域 {}（IP 段 {}）", code, ipRanges);
     }
 
     /**

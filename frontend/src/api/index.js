@@ -27,12 +27,18 @@ export const uploadApi = {
 }
 
 export const userApi = {
-  options: () => http.get('/users/options'),
+  // zone 可选：按区域 code 过滤接收人（新建传输选定通道目标区域后使用）
+  options: (zone) => http.get('/users/options', { params: zone ? { zone } : {} }),
   approvers: () => http.get('/users/approvers'),
   list: () => http.get('/users'),
   // payload 使用 roleCode / zoneCode（字符串 code），由后端动态角色与区域驱动
   create: (payload) => http.post('/users', payload),
   update: (id, payload) => http.put(`/users/${id}`, payload)
+}
+
+export const channelApi = {
+  // 当前登录 IP 解析出的源区域与可发起的传输通道 { zones:[{code,name}], channels:[{srcCode,srcName,dstCode,dstName}] }
+  list: () => http.get('/channels')
 }
 
 export const roleApi = {

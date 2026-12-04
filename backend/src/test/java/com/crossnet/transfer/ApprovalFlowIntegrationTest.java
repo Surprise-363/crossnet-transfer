@@ -43,7 +43,16 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 class ApprovalFlowIntegrationTest {
 
     private static final String AUTH = "Authorization";
+    private static final String XFF = "X-Forwarded-For";
     private static final int CHUNK = 1024 * 1024;
+    private static final Map<String, String> IP_BY_USERNAME = Map.of(
+            "alice", "192.168.113.50",
+            "approver", "192.168.113.51",
+            "admin", "192.168.113.52",
+            "bob", "192.168.3.50",
+            "carol", "192.168.3.51");
+
+    private final Map<String, String> tokenIp = new HashMap<>();
 
     @Autowired
     private MockMvc mvc;
@@ -258,7 +267,7 @@ class ApprovalFlowIntegrationTest {
         MockMultipartFile part = new MockMultipartFile("file", "0.part",
                 MediaType.APPLICATION_OCTET_STREAM_VALUE, Arrays.copyOfRange(file, 0, file.length));
         mvc.perform(multipart("/api/tasks/{id}/upload/chunks/{index}", taskId, 0)
-                .file(part).header(AUTH, bearer(token))).andReturn();
+                .file(part).header(AUTH, bearer(token)).header(XFF, tokenIp.get(token))).andReturn();
         postJson("/api/tasks/" + taskId + "/upload/complete", token, null);
         return taskId;
     }
@@ -293,17 +302,19 @@ class ApprovalFlowIntegrationTest {
                         .content(objectMapper.writeValueAsString(Map.of("username", username, "password", password))))
                 .andReturn();
         assertEquals(200, result.getResponse().getStatus(), "login " + username);
-        return readData(result).path("token").asText();
+        String token = readData(result).path("token").asText();
+        tokenIp.put(token, IP_BY_USERNAME.getOrDefault(username, "192.168.113.50"));
+        return token;
     }
 
     private JsonNode getJson(String path, String token) throws Exception {
-        MvcResult result = mvc.perform(get(path).header(AUTH, bearer(token))).andReturn();
+        MvcResult result = mvc.perform(get(path).header(AUTH, bearer(token)).header(XFF, tokenIp.get(token))).andReturn();
         assertEquals(200, result.getResponse().getStatus(), "GET " + path);
         return readData(result);
     }
 
     private JsonNode postJson(String path, String token, Object body) throws Exception {
-        var request = post(path).header(AUTH, bearer(token));
+        var request = post(path).header(AUTH, bearer(token)).header(XFF, tokenIp.get(token));
         if (body != null) {
             request.contentType(MediaType.APPLICATION_JSON).content(objectMapper.writeValueAsString(body));
         }
@@ -313,7 +324,7 @@ class ApprovalFlowIntegrationTest {
     }
 
     private JsonNode putJson(String path, String token, Object body) throws Exception {
-        MvcResult result = mvc.perform(put(path).header(AUTH, bearer(token))
+        MvcResult result = mvc.perform(put(path).header(AUTH, bearer(token)).header(XFF, tokenIp.get(token))
                 .contentType(MediaType.APPLICATION_JSON).content(objectMapper.writeValueAsString(body))).andReturn();
         assertEquals(200, result.getResponse().getStatus(), "PUT " + path);
         return readData(result);

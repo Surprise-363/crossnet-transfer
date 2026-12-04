@@ -30,6 +30,14 @@ public class SysZone {
     @Column(nullable = false)
     private boolean enabled = true;
 
+    /** 区域 IP 段（CIDR，逗号或换行分隔）；登录 IP 命中即归属该区域，允许与其它区域重叠。 */
+    @Column(length = 2000)
+    private String ipRanges;
+
+    /** 排除 IP 段（CIDR，逗号或换行分隔）；命中则即使落在 ipRanges 也不归属该区域。 */
+    @Column(length = 2000)
+    private String excludeRanges;
+
     public Long getId() {
         return id;
     }
@@ -76,5 +84,21 @@ public class SysZone {
 
     public void setEnabled(boolean enabled) {
         this.enabled = enabled;
+    }
+
+    public String getIpRanges() {
+        return ipRanges;
+    }
+
+    public void setIpRanges(String ipRanges) {
+        this.ipRanges = ipRanges;
+    }
+
+    public String getExcludeRanges() {
+        return excludeRanges;
+    }
+
+    public void setExcludeRanges(String excludeRanges) {
+        this.excludeRanges = excludeRanges;
     }
 }

@@ -39,5 +39,11 @@ public record TaskCreateRequest(
         Integer maxDownloads,
 
         @Size(max = 50, message = "审批流编码过长")
-        String flowCode) {
+        String flowCode,
+
+        @Size(max = 50, message = "源区域编码过长")
+        String srcZoneCode,
+
+        @Size(max = 50, message = "目标区域编码过长")
+        String dstZoneCode) {
 }

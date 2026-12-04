@@ -18,8 +18,15 @@ const form = reactive({
   code: '',
   name: '',
   description: '',
-  enabled: true
+  enabled: true,
+  ipRanges: '',
+  excludeRanges: ''
 })
+
+// 后端以逗号分隔存储，编辑时转为每行一个 CIDR 便于阅读
+function rangesToLines(text) {
+  return (text || '').split(/[,;\s]+/).filter(Boolean).join('\n')
+}
 
 const rules = computed(() => ({
   code: editingId.value
@@ -53,7 +60,7 @@ async function afterChange() {
 
 function openCreate() {
   editingId.value = null
-  Object.assign(form, { code: '', name: '', description: '', enabled: true })
+  Object.assign(form, { code: '', name: '', description: '', enabled: true, ipRanges: '', excludeRanges: '' })
   dialogVisible.value = true
 }
 
@@ -63,7 +70,9 @@ function openEdit(row) {
     code: row.code,
     name: row.name,
     description: row.description || '',
-    enabled: row.enabled
+    enabled: row.enabled,
+    ipRanges: rangesToLines(row.ipRanges),
+    excludeRanges: rangesToLines(row.excludeRanges)
   })
   dialogVisible.value = true
 }
@@ -77,14 +86,19 @@ async function save() {
       await zoneApi.update(editingId.value, {
         name: form.name.trim(),
         description: form.description.trim() || null,
-        enabled: form.enabled
+        enabled: form.enabled,
+        // 传空串（而非 null）以便清空已配置的 IP 段；null 在后端表示“保持原值”
+        ipRanges: form.ipRanges.trim(),
+        excludeRanges: form.excludeRanges.trim()
       })
       ElMessage.success('区域已更新')
     } else {
       await zoneApi.create({
         code: form.code.trim(),
         name: form.name.trim(),
-        description: form.description.trim() || null
+        description: form.description.trim() || null,
+        ipRanges: form.ipRanges.trim(),
+        excludeRanges: form.excludeRanges.trim()
       })
       ElMessage.success('区域创建成功')
     }
@@ -129,6 +143,12 @@ onMounted(load)
         <template #default="{ row }"><span class="mono">{{ row.code }}</span></template>
       </el-table-column>
       <el-table-column prop="name" label="区域名称" min-width="140" />
+      <el-table-column label="IP 段" min-width="200">
+        <template #default="{ row }">
+          <div class="mono" style="font-size: 12px">{{ row.ipRanges || '-' }}</div>
+          <div v-if="row.excludeRanges" class="muted" style="font-size: 11px">排除：{{ row.excludeRanges }}</div>
+        </template>
+      </el-table-column>
       <el-table-column label="说明" min-width="200" show-overflow-tooltip>
         <template #default="{ row }"><span class="muted" style="font-size: 12px">{{ row.description || '-' }}</span></template>
       </el-table-column>
@@ -164,6 +184,22 @@ onMounted(load)
         </el-form-item>
         <el-form-item label="说明">
           <el-input v-model="form.description" type="textarea" :rows="2" maxlength="200" show-word-limit placeholder="区域用途说明，可留空" />
+        </el-form-item>
+        <el-form-item label="IP 段">
+          <el-input
+            v-model="form.ipRanges"
+            type="textarea"
+            :rows="3"
+            placeholder="每行一个 CIDR，如 192.168.113.0/24；登录 IP 命中即归属该区域，允许与其它区域重叠"
+          />
+        </el-form-item>
+        <el-form-item label="排除 IP 段">
+          <el-input
+            v-model="form.excludeRanges"
+            type="textarea"
+            :rows="2"
+            placeholder="每行一个 CIDR，命中则即使落在 IP 段内也不归属该区域，可留空"
+          />
         </el-form-item>
         <el-form-item v-if="editingId" label="状态">
           <el-switch v-model="form.enabled" active-text="启用" inactive-text="停用" />

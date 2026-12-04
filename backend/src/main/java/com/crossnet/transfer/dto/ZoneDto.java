@@ -8,7 +8,9 @@ public record ZoneDto(
         String name,
         String description,
         boolean builtin,
-        boolean enabled) {
+        boolean enabled,
+        String ipRanges,
+        String excludeRanges) {
 
     public static ZoneDto from(SysZone zone) {
         return new ZoneDto(
@@ -17,6 +19,8 @@ public record ZoneDto(
                 zone.getName(),
                 zone.getDescription(),
                 zone.isBuiltin(),
-                zone.isEnabled());
+                zone.isEnabled(),
+                zone.getIpRanges(),
+                zone.getExcludeRanges());
     }
 }

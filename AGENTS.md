@@ -69,7 +69,7 @@ backend/                 Spring Boot 后端
     dto/                 请求/响应 record
     entity/              JPA 实体与枚举
     repository/          Spring Data JPA
-    security/            JWT、CustomUserDetails、CurrentUser
+    security/            JWT、CustomUserDetails、CurrentUser、IpUtil（CIDR）、ClientIpResolver（可信代理/XFF）
     service/             Task/Upload/Storage/User/Audit/FileTypeGuard/DownloadPolicy/Stats/Notification/ApprovalTimeout/Mail/TaskEvent
   src/test/java/         后端单元测试 + MockMvc 集成测试（H2）
   src/test/resources/    application-test.yml（H2 MySQL 模式）
@@ -90,7 +90,7 @@ docs/                    spec / decisions / tasks
 
 1. 任务状态机仅允许：`DRAFT → PENDING_APPROVAL → TRANSFERRED → RECEIVED`，`PENDING_APPROVAL → REJECTED → PENDING_APPROVAL`，`DRAFT/PENDING_APPROVAL/REJECTED → CANCELLED`。
 2. 只有发送人可上传/提交/取消；只有接收人可确认接收/下载；审批员或管理员可审批/驳回；管理员可查看全部与审计。
-3. 跨网约束：发送方与接收方 `zone` 必须不同（INNER/OUTER）。
+3. 传输通道为有序区域对（src→dst，src!=dst）：`senderZone` 必须由创建时登录 IP 解析得到（不再用发送者账号 zone），IP 不在任何区域禁止发起；`receiverZone` 须启用、!=src 且等于接收人账号 zone。区域 IP 段（CIDR）允许重叠。
 4. 提交审批前 `uploadStatus` 必须为 `COMPLETED`；审批通过时必须再次校验。
 5. 文件完整性：创建任务即声明 SHA-256；合片后强校验，不一致禁止继续。
 6. 分片上传协议：`POST` multipart；分片大小由服务端任务字段决定；写入幂等（唯一键 + `INSERT IGNORE`）。
@@ -99,12 +99,14 @@ docs/                    spec / decisions / tasks
 9. API 统一返回 `{code,message,data}`，`code=0` 成功；异常经 `GlobalExceptionHandler`。
 10. 对外只返回 DTO，不直接序列化实体；懒加载字段必须在事务内映射。
 11. 高危扩展名在创建时拦截；合片后必须用 Tika 检测真实 MIME，命中可执行类型要清理文件并审计。
-12. 下载必须经过 `DownloadPolicy`：过期或次数用尽返回 403，每次成功请求计数 +1；`canDownload` 权限必须与策略一致。
+12. 下载必须经过 `DownloadPolicy`：过期或次数用尽返回 403，每次成功请求计数 +1；下载者当前 IP 解析区域必须包含 `receiverZone`，否则 403「当前 IP 不属于目标区域」；`prepareDownload` 与 `permissions.canDownload` 必须一致。
 13. 审批任务可指定当前审批人：`assignedApprover` 非空时仅该人或管理员可审批/驳回/转审；提交与转审重置 `approvalDueAt`。
 14. 所有关键流转必须写 `task_event`；邮件必须经 `MailService` 记录（SENT/FAILED/SKIPPED），禁止绕过模板与发送记录直接发信。
 15. 鉴权基于权限点（`PermissionCodes`），不得 reintroduce 硬编码 Role/NetworkZone 枚举；管理端接口用 `hasAuthority('admin:access')`。
 16. 审批按流程实例逐节点推进：仅当前节点审批人（或 assignedApprover/admin）可操作；末节点通过才摆渡；新增节点逻辑必须同步 `permissions.canReview` 与 `matchesNodeApprover`。
 17. 后台任务统一走 `JobScheduler` + `JobHandler` 注册表，禁止新增分散的业务 `@Scheduled`；运行时配置统一经 `ConfigService`。
+18. 客户端 IP 统一经 `ClientIpResolver`：仅当 `remoteAddr` 命中可信代理（`app.security.trusted-proxies`，经 ConfigService 可覆盖）才采信 `X-Forwarded-For` 第一个值，否则用 `remoteAddr`；禁止在业务里直接读 XFF 绕过该判定（防伪造）。
+19. 登录不限制 IP 段；区域归属/通道/下载校验统一用 `ZoneService.resolveZonesByIp`（enabled 且 ip∈ipRanges 且 ∉excludeRanges，可返回多个重叠区域）。`GET /api/channels` 与创建/下载判定必须共用同一解析逻辑。
 
 ## 6. 编码规范
 

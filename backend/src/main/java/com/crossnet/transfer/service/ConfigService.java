@@ -37,6 +37,7 @@ public class ConfigService {
     public static final String TRANSFER_DEFAULT_MAX_DOWNLOADS = "app.transfer.default-max-downloads";
     public static final String UPLOAD_DEFAULT_CHUNK_SIZE = "app.upload.default-chunk-size";
     public static final String SECURITY_BLOCKED_EXTENSIONS = "app.security.blocked-extensions";
+    public static final String SECURITY_TRUSTED_PROXIES = "app.security.trusted-proxies";
     public static final String NOTIFY_RETRY_MAX_ATTEMPTS = "app.notify.retry.max-attempts";
     public static final String NOTIFY_RETRY_INTERVAL_MS = "app.notify.retry.interval-ms";
 
@@ -82,6 +83,9 @@ public class ConfigService {
     @Value("${app.security.blocked-extensions:}")
     private String securityBlockedExtensions;
 
+    @Value("${app.security.trusted-proxies:127.0.0.1/32,192.168.113.103/32,192.168.113.104/32}")
+    private String securityTrustedProxies;
+
     @Value("${app.notify.retry.max-attempts:3}")
     private int notifyRetryMaxAttempts;
 
@@ -105,6 +109,7 @@ public class ConfigService {
         register(TRANSFER_DEFAULT_MAX_DOWNLOADS, "transfer", "传输默认最大下载次数（0 表示不限）", ValueType.INT, String.valueOf(transferDefaultMaxDownloads));
         register(UPLOAD_DEFAULT_CHUNK_SIZE, "upload", "默认分片大小（字节）", ValueType.INT, String.valueOf(uploadDefaultChunkSize));
         register(SECURITY_BLOCKED_EXTENSIONS, "security", "禁止传输的扩展名（逗号分隔）", ValueType.STRING, securityBlockedExtensions);
+        register(SECURITY_TRUSTED_PROXIES, "security", "可信反向代理 IP/CIDR（逗号分隔），命中才采信 X-Forwarded-For", ValueType.STRING, securityTrustedProxies);
         register(NOTIFY_RETRY_MAX_ATTEMPTS, "notify", "邮件发送失败重试次数", ValueType.INT, String.valueOf(notifyRetryMaxAttempts));
         register(NOTIFY_RETRY_INTERVAL_MS, "notify", "邮件发送失败重试间隔（毫秒）", ValueType.INT, String.valueOf(notifyRetryIntervalMs));
         reload();

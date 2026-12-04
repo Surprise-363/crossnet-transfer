@@ -29,11 +29,18 @@ http.interceptors.response.use(
     }
     return body
   },
-  (error) => {
+  async (error) => {
     const status = error.response?.status
     let message = error.response?.data?.message
     if (!message && error.response?.data instanceof Blob) {
-      message = '文件下载失败'
+      // 下载等 blob 请求的错误体是 JSON Blob，解析出后端 message（如“当前 IP 不属于目标区域”）
+      try {
+        const parsed = JSON.parse(await error.response.data.text())
+        message = parsed?.message
+      } catch {
+        message = ''
+      }
+      if (!message) message = '文件下载失败'
     }
     if (status === 401) {
       localStorage.removeItem('crossnet_token')

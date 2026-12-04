@@ -31,6 +31,7 @@ import com.crossnet.transfer.repository.TransferTaskRepository;
 import com.crossnet.transfer.repository.UserRepository;
 import com.crossnet.transfer.security.CustomUserDetails;
 import com.crossnet.transfer.security.CurrentUser;
+import com.crossnet.transfer.security.ClientIpResolver;
 import com.crossnet.transfer.security.PermissionCodes;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -74,6 +75,8 @@ public class TaskService {
     private final FlowService flowService;
     private final TaskFlowInstanceRepository flowInstanceRepository;
     private final TaskFlowNodeInstanceRepository flowNodeInstanceRepository;
+    private final ZoneService zoneService;
+    private final ClientIpResolver clientIpResolver;
 
     @Value("${app.upload.default-chunk-size:5242880}")
     private int defaultChunkSize;
@@ -107,7 +110,9 @@ public class TaskService {
                        TaskEventRepository taskEventRepository,
                        FlowService flowService,
                        TaskFlowInstanceRepository flowInstanceRepository,
-                       TaskFlowNodeInstanceRepository flowNodeInstanceRepository) {
+                       TaskFlowNodeInstanceRepository flowNodeInstanceRepository,
+                       ZoneService zoneService,
+                       ClientIpResolver clientIpResolver) {
         this.taskRepository = taskRepository;
         this.chunkRecordRepository = chunkRecordRepository;
         this.approvalRecordRepository = approvalRecordRepository;
@@ -124,6 +129,8 @@ public class TaskService {
         this.flowService = flowService;
         this.flowInstanceRepository = flowInstanceRepository;
         this.flowNodeInstanceRepository = flowNodeInstanceRepository;
+        this.zoneService = zoneService;
+        this.clientIpResolver = clientIpResolver;
     }
 
     @Autowired
@@ -158,14 +165,39 @@ public class TaskService {
         if (!receiver.isEnabled()) {
             throw ApiException.badRequest("接收人账号已停用");
         }
-        if (sender.getZone() == null || receiver.getZone() == null) {
-            throw ApiException.badRequest("发送方或接收方未配置网络区域");
+        // 通道判定：源区域由当前登录 IP 解析（不再用发送者账号 zone），目标区域须与接收人账号 zone 一致。
+        String clientIp = clientIpResolver.resolveCurrent();
+        List<SysZone> resolvedZones = zoneService.resolveZonesByIp(clientIp);
+        if (resolvedZones.isEmpty()) {
+            throw ApiException.badRequest("当前 IP 不在任何配置区域，无法发起传输");
         }
-        String senderZoneCode = sender.getZone().getCode();
-        String receiverZoneCode = receiver.getZone().getCode();
-        if (senderZoneCode.equals(receiverZoneCode)) {
-            throw ApiException.badRequest("跨网传输要求发送方与接收方分属不同网络");
+        SysZone srcZone;
+        if (request.srcZoneCode() != null && !request.srcZoneCode().isBlank()) {
+            String srcCode = request.srcZoneCode().trim();
+            srcZone = resolvedZones.stream()
+                    .filter(zone -> zone.getCode().equals(srcCode))
+                    .findFirst()
+                    .orElseThrow(() -> ApiException.badRequest("所选源区域与当前 IP 不匹配：" + srcCode));
+        } else if (resolvedZones.size() == 1) {
+            srcZone = resolvedZones.get(0);
+        } else {
+            throw ApiException.badRequest("请选择传输通道");
         }
+        String dstCode = request.dstZoneCode() != null && !request.dstZoneCode().isBlank()
+                ? request.dstZoneCode().trim()
+                : (receiver.getZone() == null ? null : receiver.getZone().getCode());
+        if (dstCode == null) {
+            throw ApiException.badRequest("接收方未配置网络区域");
+        }
+        SysZone dstZone = zoneService.requireEnabledByCode(dstCode);
+        if (dstZone.getCode().equals(srcZone.getCode())) {
+            throw ApiException.badRequest("传输通道的源区域与目标区域不能相同");
+        }
+        if (receiver.getZone() == null || !receiver.getZone().getCode().equals(dstZone.getCode())) {
+            throw ApiException.badRequest("接收人必须属于目标区域：" + dstZone.getName());
+        }
+        String senderZoneCode = srcZone.getCode();
+        String receiverZoneCode = dstZone.getCode();
         try {
             fileTypeGuard.assertExtensionAllowed(request.fileName());
         } catch (ApiException ex) {
@@ -208,9 +240,11 @@ public class TaskService {
         }
         task.setFlowCode(flowCode);
         taskRepository.save(task);
-        auditService.record("创建传输", "TASK", task.getId(), task.getTaskNo() + " " + task.getFileName());
+        auditService.record("创建传输", "TASK", task.getId(), task.getTaskNo() + " " + task.getFileName()
+                + "（通道 " + senderZoneCode + "→" + receiverZoneCode + "）");
         taskEventService.recordCurrent(task, "CREATED",
-                task.getFileName() + "（" + task.getFileSize() + " 字节）");
+                task.getFileName() + "（" + task.getFileSize() + " 字节，通道 "
+                        + srcZone.getName() + "→" + dstZone.getName() + "）");
         return toDto(task, 0);
     }
 
@@ -559,6 +593,9 @@ public class TaskService {
         if (task.getStatus() != TaskStatus.TRANSFERRED && task.getStatus() != TaskStatus.RECEIVED) {
             throw ApiException.badRequest("文件尚未完成摆渡，无法下载");
         }
+        if (!ipInReceiverZone(task)) {
+            throw ApiException.forbidden("当前 IP 不属于目标区域");
+        }
         downloadPolicy.assertDownloadable(task, Instant.now());
         if (task.getReleasedPath() == null) {
             throw new ApiException(HttpStatus.INTERNAL_SERVER_ERROR, "文件记录异常，请联系管理员");
@@ -652,8 +689,19 @@ public class TaskService {
         boolean canReceive = isReceiver && status == TaskStatus.TRANSFERRED;
         boolean canDownload = (isReceiver || current.isAdmin())
                 && (status == TaskStatus.TRANSFERRED || status == TaskStatus.RECEIVED)
-                && downloadPolicy.isDownloadable(task, Instant.now());
+                && downloadPolicy.isDownloadable(task, Instant.now())
+                && ipInReceiverZone(task);
         return new PermissionsDto(canUpload, canSubmit, canCancel, canReview, canReview, canReceive, canDownload);
+    }
+
+    /**
+     * 下载者当前 IP 解析出的区域必须包含任务的 receiverZone（目标区域），否则不允许下载。
+     * 与 prepareDownload 的 403 校验保持一致；无请求上下文（IP 为 null）时视为不满足。
+     */
+    private boolean ipInReceiverZone(TransferTask task) {
+        String ip = clientIpResolver.resolveCurrent();
+        return zoneService.resolveZonesByIp(ip).stream()
+                .anyMatch(zone -> zone.getCode().equals(task.getReceiverZone()));
     }
 
     private TaskDto toDto(TransferTask task, int uploadedChunks) {

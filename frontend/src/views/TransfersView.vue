@@ -2,8 +2,7 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { flowApi, taskApi, userApi } from '../api'
-import { useAuthStore } from '../store/auth'
+import { channelApi, flowApi, taskApi, userApi } from '../api'
 import { formatBytes, formatTime } from '../utils/format'
 import { computeFileSha256 } from '../utils/uploader'
 import { useWideScreen } from '../composables/useWideScreen'
@@ -13,7 +12,6 @@ import TaskDetailDrawer from '../components/TaskDetailDrawer.vue'
 import UploadDialog from '../components/UploadDialog.vue'
 
 const route = useRoute()
-const auth = useAuthStore()
 const isWide = useWideScreen()
 const { label: zoneLabel, load: loadZones } = useZones()
 
@@ -26,9 +24,12 @@ const keyword = ref('')
 
 const receivers = ref([])
 const flowOptions = ref([])
+const channels = ref([])
+const currentZones = ref([])
+const channelsLoading = ref(false)
 const createVisible = ref(false)
 const createFormRef = ref(null)
-const createForm = reactive({ title: '', receiverId: null, flowCode: '', remark: '', expireDays: 7, maxDownloads: 0 })
+const createForm = reactive({ title: '', channelKey: '', receiverId: null, flowCode: '', remark: '', expireDays: 7, maxDownloads: 0 })
 const pickedFile = ref(null)
 const fileInput = ref(null)
 const autoTitle = ref('')
@@ -45,20 +46,52 @@ const detailTaskId = ref(null)
 
 const rules = {
   title: [{ required: true, message: '请输入传输标题', trigger: 'blur' }],
+  channelKey: [{ required: true, message: '请选择传输通道', trigger: 'change' }],
   receiverId: [{ required: true, message: '请选择接收人', trigger: 'change' }]
 }
 
-const filteredReceivers = computed(() =>
-  receivers.value.filter((item) => (item.zoneCode ?? item.zone) !== auth.user?.zoneCode)
+const channelOptions = computed(() =>
+  channels.value.map((c) => ({ value: `${c.srcCode}->${c.dstCode}`, label: `${c.srcName} → ${c.dstName}` }))
 )
+const selectedChannel = computed(() =>
+  channels.value.find((c) => `${c.srcCode}->${c.dstCode}` === createForm.channelKey) || null
+)
+const currentZoneLabel = computed(() =>
+  currentZones.value.map((z) => z.name).join('、') || '未识别（当前 IP 不在任何区域）'
+)
+const noChannel = computed(() => !channelsLoading.value && channels.value.length === 0)
 
 function receiverLabel(option) {
   return `${option.displayName} · ${option.zoneName || zoneLabel(option.zoneCode ?? option.zone)}`
 }
 
-async function loadReceivers() {
-  receivers.value = await userApi.options()
+async function loadReceivers(zoneCode) {
+  receivers.value = zoneCode ? await userApi.options(zoneCode) : []
 }
+
+async function loadChannels() {
+  channelsLoading.value = true
+  try {
+    const data = await channelApi.list()
+    currentZones.value = Array.isArray(data?.zones) ? data.zones : []
+    channels.value = Array.isArray(data?.channels) ? data.channels : []
+  } catch {
+    currentZones.value = []
+    channels.value = []
+  } finally {
+    channelsLoading.value = false
+  }
+}
+
+// 选定通道后按目标区域加载接收人，并清空旧选择
+watch(() => createForm.channelKey, (key) => {
+  createForm.receiverId = null
+  receivers.value = []
+  const channel = channels.value.find((c) => `${c.srcCode}->${c.dstCode}` === key)
+  if (channel) {
+    loadReceivers(channel.dstCode).catch(() => {})
+  }
+})
 
 async function load() {
   loading.value = true
@@ -81,8 +114,9 @@ function search() {
   load()
 }
 
-function openCreate() {
+async function openCreate() {
   createForm.title = ''
+  createForm.channelKey = ''
   createForm.receiverId = null
   createForm.flowCode = ''
   createForm.remark = ''
@@ -92,15 +126,18 @@ function openCreate() {
   autoTitle.value = ''
   hashing.value = false
   hashPercent.value = 0
-  if (!receivers.value.length) {
-    loadReceivers()
+  receivers.value = []
+  createVisible.value = true
+  await loadChannels()
+  // 仅一条通道时自动选中；IP 落在重叠区域产生多条通道时需用户选择
+  if (channels.value.length === 1) {
+    createForm.channelKey = `${channels.value[0].srcCode}->${channels.value[0].dstCode}`
   }
   if (!flowOptions.value.length) {
     flowApi.options()
       .then((data) => { flowOptions.value = Array.isArray(data) ? data : [] })
       .catch(() => {})
   }
-  createVisible.value = true
 }
 
 function pickFile() {
@@ -126,6 +163,11 @@ function onFileChange(event) {
 async function createTask() {
   const valid = await createFormRef.value.validate().catch(() => false)
   if (!valid) return
+  const channel = selectedChannel.value
+  if (!channel) {
+    ElMessage.error('请选择传输通道')
+    return
+  }
   if (!pickedFile.value) {
     ElMessage.error('请选择要传输的文件')
     return
@@ -141,6 +183,8 @@ async function createTask() {
     const created = await taskApi.create({
       title: createForm.title.trim(),
       receiverId: createForm.receiverId,
+      srcZoneCode: channel.srcCode,
+      dstZoneCode: channel.dstCode,
       remark: createForm.remark?.trim() || null,
       fileName: pickedFile.value.name,
       fileSize: pickedFile.value.size,
@@ -236,7 +280,6 @@ watch(
 
 onMounted(async () => {
   loadZones().catch(() => {})
-  await loadReceivers()
   await load()
   if (route.query.create === '1') {
     openCreate()
@@ -328,6 +371,29 @@ onMounted(async () => {
 
     <el-dialog v-model="createVisible" title="新建跨网传输" width="620px" :close-on-click-modal="false">
       <el-form ref="createFormRef" :model="createForm" :rules="rules" label-width="90px">
+        <el-form-item label="当前区域">
+          <el-tag type="info" effect="plain">{{ currentZoneLabel }}</el-tag>
+          <span class="muted" style="margin-left: 8px; font-size: 12px">按登录 IP 解析，决定可发起的通道</span>
+        </el-form-item>
+        <el-form-item label="传输通道" prop="channelKey">
+          <el-select
+            v-model="createForm.channelKey"
+            :loading="channelsLoading"
+            :disabled="noChannel"
+            placeholder="请选择传输通道（源 → 目标）"
+            style="width: 100%"
+          >
+            <el-option v-for="item in channelOptions" :key="item.value" :label="item.label" :value="item.value" />
+          </el-select>
+          <el-alert
+            v-if="noChannel"
+            type="warning"
+            :closable="false"
+            show-icon
+            title="当前 IP 不在任何配置区域，无法发起传输"
+            style="margin-top: 8px"
+          />
+        </el-form-item>
         <el-form-item label="传输文件" required>
           <div v-if="!pickedFile" class="upload-box" style="width: 100%" @click="pickFile">
             <el-icon style="font-size: 32px; color: #1f6feb"><UploadFilled /></el-icon>
@@ -347,14 +413,15 @@ onMounted(async () => {
           <el-input v-model="createForm.title" maxlength="120" show-word-limit placeholder="例如：2026 年度报表（加密）" />
         </el-form-item>
         <el-form-item label="接收人" prop="receiverId">
-          <el-select v-model="createForm.receiverId" filterable placeholder="请选择接收人" style="width: 100%">
+          <el-select v-model="createForm.receiverId" filterable :disabled="!selectedChannel" placeholder="请选择接收人" style="width: 100%">
             <el-option
-              v-for="item in filteredReceivers"
+              v-for="item in receivers"
               :key="item.id"
               :label="receiverLabel(item)"
               :value="item.id"
             />
           </el-select>
+          <div class="muted" style="font-size: 12px; width: 100%">仅显示目标区域的用户</div>
         </el-form-item>
         <el-form-item label="审批流">
           <el-select v-model="createForm.flowCode" clearable placeholder="默认审批流程" style="width: 100%">
@@ -391,7 +458,7 @@ onMounted(async () => {
       </el-form>
       <template #footer>
         <el-button :disabled="hashing || creating" @click="createVisible = false">取消</el-button>
-        <el-button type="primary" :loading="hashing || creating" @click="createTask">
+        <el-button type="primary" :loading="hashing || creating" :disabled="noChannel" @click="createTask">
           创建并上传
         </el-button>
       </template>

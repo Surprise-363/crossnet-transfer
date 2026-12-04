@@ -48,8 +48,18 @@ public class UserService {
 
     @Transactional(readOnly = true)
     public List<UserOptionDto> options(Long excludeUserId) {
+        return options(excludeUserId, null);
+    }
+
+    /** 可选接收人；zoneCode 非空时仅返回该区域用户（用于按通道目标区域过滤接收人）。 */
+    @Transactional(readOnly = true)
+    public List<UserOptionDto> options(Long excludeUserId, String zoneCode) {
+        boolean filterZone = zoneCode != null && !zoneCode.isBlank();
+        String zone = filterZone ? zoneCode.trim() : null;
         return userRepository.findByEnabledTrueOrderByDisplayNameAsc().stream()
                 .filter(user -> !user.getId().equals(excludeUserId))
+                .filter(user -> !filterZone
+                        || (user.getZone() != null && zone.equals(user.getZone().getCode())))
                 .map(UserOptionDto::from)
                 .toList();
     }

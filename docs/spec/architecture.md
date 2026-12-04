@@ -19,7 +19,7 @@ flowchart LR
 | 模块 | 职责 | 关键类 |
 |---|---|---|
 | common | 统一响应、异常、分页 | ApiResponse / PageResult / ApiException / GlobalExceptionHandler |
-| security | JWT 校验、当前用户、权限载体 | JwtService / JwtAuthFilter / CustomUserDetails / CurrentUser |
+| security | JWT 校验、当前用户、权限载体、客户端 IP 解析 | JwtService / JwtAuthFilter / CustomUserDetails / CurrentUser / IpUtil / ClientIpResolver |
 | config | 安全链、演示账号 | SecurityConfig / DataSeeder |
 | controller | 薄控制器，参数校验 | Auth/Task/Upload/User/Audit Controller |
 | service | 状态机、权限、事务、文件编排 | TaskService / UploadService / StorageService / AuditService / UserService |
@@ -30,7 +30,7 @@ flowchart LR
 | 审批门户 | 已办/转审/超时/事件时间轴 | TaskEventService / ApprovalTimeoutService |
 | 邮件中心 | 模板、渲染、发送记录、重发 | MailService / MailTemplateInitializer |
 | 平台配置 | 运行时配置覆盖、系统信息 | ConfigService / SystemInfoService |
-| RBAC | 动态角色/权限点/区域 | RoleService / ZoneService / RbacInitializer / PermissionCodes |
+| RBAC | 动态角色/权限点/区域、IP 区域解析与通道 | RoleService / ZoneService / RbacInitializer / PermissionCodes / ChannelController |
 | 审批流引擎 | 流程定义、实例化、逐节点推进 | FlowService / FlowInitializer / TaskFlowInstance |
 | 任务调度 | 注册表 + 周期调度 + 日志 | JobScheduler / JobService / JobHandler / MailRetryService |
 
@@ -106,9 +106,12 @@ storage/
 
 ## 6. 安全模型
 
-- 登录 → JWT（HMAC-SHA256，密钥经 SHA-256 派生，默认 12h）。
+- 登录 → JWT（HMAC-SHA256，密钥经 SHA-256 派生，默认 12h）。**登录不限制 IP 段**。
 - 无状态；过滤器每次从 DB 加载用户，停用立即生效。
-- 角色鉴权：方法级 `@PreAuthorize`（管理员接口）+ service 内业务校验（发送人/接收人/审批人/跨网）。
+- 角色鉴权：方法级 `@PreAuthorize`（管理员接口）+ service 内业务校验（发送人/接收人/审批人/通道）。
+- IP 驱动区域与通道：`ClientIpResolver` 解析客户端 IP——仅当 `remoteAddr` 命中可信代理（`app.security.trusted-proxies`）时采信 `X-Forwarded-For` 第一个值，否则用 `remoteAddr`（防伪造）。`ZoneService.resolveZonesByIp` 返回 enabled 且 ip∈ipRanges 且 ∉excludeRanges 的区域（允许重叠，可多个）。`GET /api/channels` 据此列出 src→dst 有序对。
+- 创建传输：源区域取自 IP 解析（非发送者账号 zone），目标区域须启用、!= 源且等于接收人账号区域；`task.senderZone/receiverZone` 存通道快照。
+- 下载管控：`prepareDownload` 与 `permissions.canDownload` 均要求下载者当前 IP 解析区域包含 `task.receiverZone`，否则 403；与 `DownloadPolicy`（有效期/次数）叠加。
 - CORS 仅允许配置来源；上传限制单请求 64MB；分片上限 32MB。
 
 ## 7. 配置与部署
@@ -122,6 +125,7 @@ storage/
 | app.upload.default-chunk-size | 5MB | 默认分片 |
 | app.upload.max-chunk-size | 32MB | 分片上限 |
 | app.security.blocked-extensions | exe,bat,jar… | 创建任务时禁止的扩展名 |
+| app.security.trusted-proxies | 127.0.0.1/32,192.168.113.103/32,192.168.113.104/32 | 可信反向代理 IP/CIDR，命中才采信 X-Forwarded-For；可经系统配置覆盖 |
 | app.transfer.default-expire-days | 7 | 默认有效期，0 为长期 |
 | app.transfer.default-max-downloads | 0 | 默认下载次数，0 为不限 |
 | app.notify.enabled | false | 邮件通知总开关 |

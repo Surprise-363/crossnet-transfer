@@ -14,5 +14,11 @@ public record CreateZoneRequest(
         String name,
 
         @Size(max = 200, message = "描述过长")
-        String description) {
+        String description,
+
+        @Size(max = 2000, message = "IP 段过长")
+        String ipRanges,
+
+        @Size(max = 2000, message = "排除 IP 段过长")
+        String excludeRanges) {
 }
