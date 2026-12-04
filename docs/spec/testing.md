@@ -1,0 +1,68 @@
+# 测试策略
+
+目标：任何 AI 代理或开发者用一条命令可判断改动是否破坏系统；测试分层、可重复、无手工步骤。
+
+## 1. 测试金字塔
+
+| 层级 | 范围 | 技术 | 命令 | 数量基线 |
+|---|---|---|---|---|
+| 后端单元 | 存储/JWT/下载策略/类型检测/邮件模板记录/通知/超时/邮件重试/任务调度 | JUnit 5 + 临时目录 + Mockito | `mvn test` | 约 40 |
+| 后端集成 | 全流程 + 转审/事件/统计/限制/RBAC/区域/审批流多级/定时任务/旧库迁移 | Spring Boot + MockMvc + H2(MySQL 模式，独立库隔离) | `mvn test` | 约 14 |
+| 前端单元 | 格式化/下载策略/事件映射/上传器/状态标签/useZones/审批流页/定时任务页 | Vitest + jsdom + Vue Test Utils | `npm test` | 26 |
+| 端到端 | 真实 MySQL + 真实 HTTP 多账号全流程 + 转审/事件/统计/类型/限制/邮件模板 | Node 原生 fetch | `node scripts/e2e-test.mjs` | 43 断言 |
+
+后端合计 54 项测试全绿。
+
+## 2. 一键命令
+
+```powershell
+# 仅单元/集成（无需 MySQL，H2 内存库）
+npm run test
+
+# 构建 + 单测 + E2E（需后端 8080 已启动、MySQL 可用）
+powershell -ExecutionPolicy Bypass -File scripts/verify-all.ps1
+
+# 跳过构建 / 跳过测试
+powershell -ExecutionPolicy Bypass -File scripts/verify-all.ps1 -SkipBuild
+powershell -ExecutionPolicy Bypass -File scripts/verify-all.ps1 -SkipTests
+```
+
+E2E 会在开发库创建 `E2E` 前缀任务与审计，清理：
+
+```bash
+ssh root@192.168.113.101 'set -a; . /root/mysql-root.env; set +a; docker exec -i mysql84 mysql -uroot -p"$MYSQL_ROOT_PASSWORD" crossnet_transfer' < scripts/cleanup-e2e.sql
+```
+
+## 3. H2 测试配置
+
+`backend/src/test/resources/application-test.yml`：
+- URL：`jdbc:h2:mem:crossnet_test;MODE=MySQL;DATABASE_TO_LOWER=TRUE;NON_KEYWORDS=USER,SIZE,ACTION,ROLE,PASSWORD`
+- Hibernate `create-drop`，DataSeeder 自动创建演示账号。
+- 存储目录由测试用临时目录注入，不污染 `storage/`。
+- 已验证 MySQL 专有 `INSERT IGNORE` 与 `NOW(6)` 在 MySQL 模式下可运行。
+
+## 4. 新增测试约定
+
+- 修 bug 必须先有能复现的最小测试（红），再修复（绿）。
+- 后端业务流程改动：更新 `TransferFlowIntegrationTest` 或新增断言；纯算法/文件操作进 `StorageServiceTest`。
+- 前端断点续传逻辑改动：必须覆盖 `uploader.test.js` 的续传/完成/大小不符三种路径。
+- API 行为变化：同步 `docs/spec/api.md` 与 `scripts/e2e-test.mjs`。
+- 测试不得依赖执行顺序；不得写入真实 `storage/`；不得依赖手工数据。
+
+## 5. CI
+
+`.github/workflows/ci.yml` 三作业：
+1. `backend-test`：JDK 21，`mvn test`（H2）。
+2. `frontend-test`：Node 22，`npm ci`、`npm test`、`npm run build`。
+3. `e2e`：GitHub Actions MySQL 8.4 服务 + 打包后端 jar + 启动 + `node scripts/e2e-test.mjs`。
+
+## 6. 已知测试相关坑
+
+- Windows 下 `StorageService.safeFileName` 不得先调用 `Paths.get` 再清洗：含 `:` 会抛 `InvalidPathException`（单测已覆盖，运行时改为先按分隔符截取再清洗）。
+- 集成测试使用 H2，保留 `NON_KEYWORDS` 以兼容 MySQL 表字段名（size/action/role/password）。
+- 前端测试模拟 `uploadApi`；不要发真实请求。
+- 测试 profile 默认 `app.transfer.default-max-downloads=1`，用于覆盖下载次数限制；前端 E2E 通过创建参数显式设置。
+- Tika 检测基于内容，测试文件用文本内容即可得到具体 MIME（不依赖扩展名）。
+- 邮件默认关闭：集成测试断言模板已初始化且发送记录为 0；发送/失败/重发逻辑用 Mockito 单测覆盖。
+- 超时提醒通过 `ApprovalTimeoutService.scanOverdue()` 直接调用测试，避免依赖定时器。
+- E2E 依赖演示账号，仅在 `sys_user` 为空时由 DataSeeder 创建，重装库后自动恢复。

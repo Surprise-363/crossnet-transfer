@@ -1,0 +1,75 @@
+server:
+  port: ${SERVER_PORT:8080}
+  tomcat:
+    max-swallow-size: -1
+
+spring:
+  application:
+    name: crossnet-transfer
+  datasource:
+    url: jdbc:mysql://${DB_HOST:127.0.0.1}:${DB_PORT:3306}/${DB_NAME:crossnet_transfer}?useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true&rewriteBatchedStatements=true&createDatabaseIfNotExist=true
+    username: ${DB_USER:root}
+    password: ${DB_PASSWORD:root}
+    hikari:
+      maximum-pool-size: 20
+      minimum-idle: 2
+      connection-timeout: 10000
+  jpa:
+    hibernate:
+      ddl-auto: update
+    open-in-view: false
+    properties:
+      hibernate:
+        jdbc:
+          time_zone: Asia/Shanghai
+    show-sql: false
+  servlet:
+    multipart:
+      max-file-size: 64MB
+      max-request-size: 64MB
+      file-size-threshold: 0
+  mail:
+    host: ${MAIL_HOST:localhost}
+    port: ${MAIL_PORT:25}
+    username: ${MAIL_USERNAME:}
+    password: ${MAIL_PASSWORD:}
+    properties:
+      mail.smtp.auth: ${MAIL_AUTH:false}
+      mail.smtp.starttls.enable: ${MAIL_STARTTLS:false}
+
+app:
+  jwt:
+    secret: ${JWT_SECRET:crossnet-transfer-default-signing-key-change-me-in-production-2026}
+    expire-hours: ${JWT_EXPIRE_HOURS:12}
+  storage:
+    root: ${STORAGE_ROOT:./storage}
+  upload:
+    default-chunk-size: 5242880
+    max-chunk-size: 33554432
+  security:
+    blocked-extensions: ${BLOCKED_EXTENSIONS:exe,bat,cmd,com,scr,pif,msi,jar,js,vbs,ps1,sh,apk,dll,lnk,reg}
+  transfer:
+    default-expire-days: ${DEFAULT_EXPIRE_DAYS:7}
+    default-max-downloads: ${DEFAULT_MAX_DOWNLOADS:0}
+  notify:
+    enabled: ${MAIL_ENABLED:false}
+    from: ${MAIL_FROM:no-reply@crossnet.local}
+    retry:
+      max-attempts: ${MAIL_RETRY_MAX_ATTEMPTS:3}
+      interval-ms: ${MAIL_RETRY_INTERVAL_MS:60000}
+  approval:
+    timeout-hours: ${APPROVAL_TIMEOUT_HOURS:48}
+    reminder-interval-hours: ${APPROVAL_REMINDER_HOURS:24}
+    default-flow: ${APPROVAL_DEFAULT_FLOW:DEFAULT}
+    scan-interval-ms: ${APPROVAL_SCAN_INTERVAL_MS:600000}
+    initial-delay-ms: ${APPROVAL_SCAN_INITIAL_MS:60000}
+  jobs:
+    scan-interval-ms: ${JOB_SCAN_INTERVAL_MS:30000}
+    initial-delay-ms: ${JOB_INITIAL_DELAY_MS:30000}
+  cors:
+    allowed-origins: ${CORS_ORIGINS:http://localhost:5173,http://127.0.0.1:5173}
+
+logging:
+  level:
+    com.crossnet.transfer: INFO
+    org.hibernate.SQL: WARN

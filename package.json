@@ -1,0 +1,15 @@
+{
+  "name": "crossnet-transfer",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Cross-network file transfer system - AI-native developer workflow entry",
+  "scripts": {
+    "test": "npm run test:backend && npm run test:frontend",
+    "test:backend": "cd backend && ..\\tools\\apache-maven-3.9.9\\bin\\mvn.cmd test",
+    "test:frontend": "npm --prefix frontend run test",
+    "test:e2e": "node scripts/e2e-test.mjs",
+    "verify": "node scripts/e2e-test.mjs",
+    "build:frontend": "npm --prefix frontend run build",
+    "build:backend": "cd backend && ..\\tools\\apache-maven-3.9.9\\bin\\mvn.cmd -DskipTests package"
+  }
+}

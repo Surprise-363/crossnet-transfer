@@ -1,0 +1,73 @@
+import axios from 'axios'
+import { ElMessage } from 'element-plus'
+
+const http = axios.create({
+  baseURL: '/api',
+  timeout: 180000
+})
+
+http.interceptors.request.use((config) => {
+  const token = localStorage.getItem('crossnet_token')
+  if (token) {
+    config.headers.Authorization = `Bearer ${token}`
+  }
+  return config
+})
+
+http.interceptors.response.use(
+  (response) => {
+    if (response.config.responseType === 'blob') {
+      return response
+    }
+    const body = response.data
+    if (body && typeof body === 'object' && 'code' in body) {
+      if (body.code === 0) {
+        return body.data
+      }
+      ElMessage.error(body.message || '请求失败')
+      return Promise.reject(new Error(body.message || '请求失败'))
+    }
+    return body
+  },
+  (error) => {
+    const status = error.response?.status
+    let message = error.response?.data?.message
+    if (!message && error.response?.data instanceof Blob) {
+      message = '文件下载失败'
+    }
+    if (status === 401) {
+      localStorage.removeItem('crossnet_token')
+      localStorage.removeItem('crossnet_user')
+      if (!window.location.pathname.endsWith('/login')) {
+        window.location.href = '/login'
+      }
+    } else {
+      ElMessage.error(message || error.message || '网络请求失败')
+    }
+    return Promise.reject(error)
+  }
+)
+
+export async function downloadFile(taskId, fallbackName) {
+  const response = await http.get(`/tasks/${taskId}/download`, { responseType: 'blob' })
+  const disposition = response.headers['content-disposition'] || ''
+  let fileName = fallbackName || 'download.bin'
+  const utf8Match = /filename\*=UTF-8''([^;]+)/i.exec(disposition)
+  const plainMatch = /filename="?([^";]+)"?/i.exec(disposition)
+  if (utf8Match) {
+    fileName = decodeURIComponent(utf8Match[1])
+  } else if (plainMatch) {
+    fileName = plainMatch[1]
+  }
+  const blob = new Blob([response.data])
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = fileName
+  document.body.appendChild(link)
+  link.click()
+  document.body.removeChild(link)
+  URL.revokeObjectURL(url)
+}
+
+export default http

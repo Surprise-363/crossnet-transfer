@@ -1,0 +1,145 @@
+# 架构设计 — 跨网文件传输系统
+
+## 1. 上下文
+
+```mermaid
+flowchart LR
+  S[发送方浏览器] -->|JWT / 分片| API[Spring Boot API]
+  R[接收方浏览器] -->|JWT / 下载| API
+  A[审批员浏览器] -->|JWT / 审批| API
+  API --> DB[(MySQL 8.4)]
+  API --> Q[storage/quarantine 隔离区]
+  API -->|审批通过复制| P[storage/released 接收区]
+```
+
+单服务部署，用“隔离区 → 接收区”的目录迁移模拟网闸摆渡；审批是迁移的唯一触发条件。
+
+## 2. 模块职责
+
+| 模块 | 职责 | 关键类 |
+|---|---|---|
+| common | 统一响应、异常、分页 | ApiResponse / PageResult / ApiException / GlobalExceptionHandler |
+| security | JWT 校验、当前用户、权限载体 | JwtService / JwtAuthFilter / CustomUserDetails / CurrentUser |
+| config | 安全链、演示账号 | SecurityConfig / DataSeeder |
+| controller | 薄控制器，参数校验 | Auth/Task/Upload/User/Audit Controller |
+| service | 状态机、权限、事务、文件编排 | TaskService / UploadService / StorageService / AuditService / UserService |
+| 安全策略 | 高危扩展名与真实类型检测 | FileTypeGuard（Tika） |
+| 下载策略 | 有效期/次数判断与计数 | DownloadPolicy |
+| 统计 | 看板聚合（管理员） | StatsService / StatsController |
+| 通知 | 异步邮件通知（默认关闭） | NotificationService / AsyncConfig |
+| 审批门户 | 已办/转审/超时/事件时间轴 | TaskEventService / ApprovalTimeoutService |
+| 邮件中心 | 模板、渲染、发送记录、重发 | MailService / MailTemplateInitializer |
+| 平台配置 | 运行时配置覆盖、系统信息 | ConfigService / SystemInfoService |
+| RBAC | 动态角色/权限点/区域 | RoleService / ZoneService / RbacInitializer / PermissionCodes |
+| 审批流引擎 | 流程定义、实例化、逐节点推进 | FlowService / FlowInitializer / TaskFlowInstance |
+| 任务调度 | 注册表 + 周期调度 + 日志 | JobScheduler / JobService / JobHandler / MailRetryService |
+
+前端为单应用双门户：用户端 `/`（LayoutView）与管理端 `/admin`（AdminLayoutView），按角色/权限路由守卫。
+调度模型：JobScheduler 每 30s 扫描到期 enabled 任务驱动 handler（approval-timeout、mail-retry），不再使用分散的 @Scheduled 业务注解。
+| repository | 数据访问 | 5 个 JPA Repository |
+| entity | 持久化模型 | User / TransferTask / ChunkRecord / ApprovalRecord / AuditLog |
+| dto | 对外契约 | TaskDto / TaskDetailDto / Upload* / User* / AuditLogDto |
+
+## 3. 关键时序
+
+### 3.1 分片上传与续传
+
+```mermaid
+sequenceDiagram
+  participant FE as 前端
+  participant API as UploadController
+  participant DB as MySQL
+  participant FS as 隔离区
+  FE->>API: POST /tasks
+  API->>DB: 创建 DRAFT 任务（含 SHA-256/分片大小）
+  FE->>API: POST /tasks/{id}/upload/init
+  API->>DB: 查询已传分片（对文件缺失的做对账）
+  API-->>FE: chunkSize/totalChunks/uploadedChunks
+  loop 未上传分片，最多 3 并发
+    FE->>API: POST /tasks/{id}/upload/chunks/{index}
+    API->>FS: 写临时文件 → 原子移动
+    API->>DB: INSERT IGNORE chunk_record
+  end
+  FE->>API: POST /tasks/{id}/upload/complete
+  API->>FS: 按序合并 + SHA-256
+  API->>DB: upload_status=COMPLETED，清理分片记录/文件
+  API-->>FE: sha256
+```
+
+### 3.2 审批与摆渡
+
+```mermaid
+sequenceDiagram
+  participant FE as 发送方
+  participant AP as 审批员
+  participant TS as TaskService
+  participant FS as 存储
+  FE->>TS: 提交审批（要求 COMPLETED）
+  TS->>TS: PENDING_APPROVAL
+  AP->>TS: 审批通过（禁止审批自己的任务）
+  TS->>FS: 复制 payload → released/{taskId}/文件名
+  TS->>FS: 清理隔离区
+  TS->>TS: TRANSFERRED，写审批记录/审计
+  AP-->>FE: 已摆渡
+```
+
+## 4. 存储布局
+
+```
+storage/
+  quarantine/{taskId}/
+    chunks/{index}.part      上传中的分片
+    payload.bin              合并后的待审批文件
+  released/{taskId}/{安全文件名}  审批通过后的接收侧文件
+```
+
+- 文件名经 `safeFileName` 清洗，防路径穿越；DB 保存绝对路径。
+- 合片先写 `payload.bin.tmp`，校验大小后原子替换。
+- 取消任务删除隔离区；审批通过复制后删除隔离区。
+
+## 5. 数据与事务
+
+- Hibernate `ddl-auto=update`（开发态）；无破坏性迁移。
+- 分片元数据唯一键 `(task_id, chunk_index)`；幂等写入用原生 `INSERT IGNORE`，避免事务污染。
+- 审计写入独立于业务成败（异常仅告警）。
+- 下载动作需要写审计，因此 `prepareDownload` 是可写事务（不能 readOnly）。
+
+## 6. 安全模型
+
+- 登录 → JWT（HMAC-SHA256，密钥经 SHA-256 派生，默认 12h）。
+- 无状态；过滤器每次从 DB 加载用户，停用立即生效。
+- 角色鉴权：方法级 `@PreAuthorize`（管理员接口）+ service 内业务校验（发送人/接收人/审批人/跨网）。
+- CORS 仅允许配置来源；上传限制单请求 64MB；分片上限 32MB。
+
+## 7. 配置与部署
+
+| 配置 | 默认 | 说明 |
+|---|---|---|
+| DB_HOST/PORT/NAME/USER/PASSWORD | 127.0.0.1:3306/crossnet_transfer/root/root | 本地 `db-config.cmd` 覆盖 |
+| SERVER_PORT | 8080 | 后端端口 |
+| STORAGE_ROOT | ./storage | 文件根目录 |
+| JWT_SECRET | 内置开发值 | 生产必须替换 |
+| app.upload.default-chunk-size | 5MB | 默认分片 |
+| app.upload.max-chunk-size | 32MB | 分片上限 |
+| app.security.blocked-extensions | exe,bat,jar… | 创建任务时禁止的扩展名 |
+| app.transfer.default-expire-days | 7 | 默认有效期，0 为长期 |
+| app.transfer.default-max-downloads | 0 | 默认下载次数，0 为不限 |
+| app.notify.enabled | false | 邮件通知总开关 |
+| app.approval.timeout-hours | 48 | 提交/转审后的审批截止时长 |
+| app.approval.reminder-interval-hours | 24 | 超时提醒最小间隔 |
+| app.approval.scan-interval-ms | 600000 | 超时扫描周期 |
+| MAIL_HOST/PORT/USERNAME/PASSWORD | localhost:25 | SMTP 配置 |
+| CORS_ORIGINS | localhost:5173 | 允许来源，逗号分隔 |
+
+前端 Vite 将 `/api` 代理到 `http://127.0.0.1:8080`（可用 `VITE_API_TARGET` 覆盖）。
+
+## 8. 失败处理
+
+- 分片丢失/大小不符：init 时对账删除脏记录，客户端重传。
+- 合片哈希不一致：删除合并产物，任务保持可续传（分片仍在）。
+- 摆渡复制失败：审批失败并回滚状态；隔离区保留。
+- 下载文件缺失：404 并提示联系管理员。
+- 高危文件类型：合片后拦截，清理分片/合并文件，任务回到未上传状态并写审计。
+- 邮件发送失败：写入 mail_record（FAILED）并记录告警，不影响提交/审批/接收事务；管理员可重发。
+- 转审冲突：任务指定审批人后，其他审批人操作返回 403；管理员保留处理权。
+- 超时扫描：同一任务在提醒间隔内只提醒一次；扫描异常只记录日志，不影响业务。

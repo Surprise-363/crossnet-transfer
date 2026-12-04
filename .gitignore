@@ -1,0 +1,19 @@
+# build output
+backend/target/
+backend/run/
+frontend/node_modules/
+frontend/dist/
+
+# runtime data
+storage/
+*.log
+*.err
+
+# local tooling / secrets
+tools/
+db-config.cmd
+
+# IDE
+.idea/
+.vscode/
+*.iml

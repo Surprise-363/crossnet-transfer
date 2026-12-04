@@ -1,0 +1,47 @@
+spring:
+  datasource:
+    url: jdbc:h2:mem:crossnet_test;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1;NON_KEYWORDS=USER,SIZE,ACTION,ROLE,PASSWORD
+    driver-class-name: org.h2.Driver
+    username: sa
+    password:
+  jpa:
+    hibernate:
+      ddl-auto: create-drop
+    open-in-view: false
+  servlet:
+    multipart:
+      max-file-size: 64MB
+      max-request-size: 64MB
+
+app:
+  jwt:
+    secret: integration-test-secret-key-do-not-use-in-production
+    expire-hours: 1
+  storage:
+    root: ./target/test-storage
+  upload:
+    default-chunk-size: 5242880
+    max-chunk-size: 33554432
+  security:
+    blocked-extensions: exe,bat,cmd,com,scr,pif,msi,jar,js,vbs,ps1,sh,apk,dll,lnk,reg
+  transfer:
+    default-expire-days: 7
+    default-max-downloads: 1
+  notify:
+    enabled: false
+    from: no-reply@test.local
+  approval:
+    timeout-hours: 48
+    reminder-interval-hours: 24
+    scan-interval-ms: 3600000
+    initial-delay-ms: 3600000
+  jobs:
+    scan-interval-ms: 3600000
+    initial-delay-ms: 3600000
+  cors:
+    allowed-origins: http://localhost:5173
+
+logging:
+  level:
+    root: WARN
+    com.crossnet.transfer: INFO
