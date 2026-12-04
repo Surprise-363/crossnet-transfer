@@ -25,6 +25,7 @@ Jenkins 192.168.113.102:8080  --轮询 GitHub--> 构建 --> ssh/scp 部署 FE1/F
 ## 关键配置与坑
 - nginx：`/etc/nginx/conf.d/crossnet.conf`(server) + `crossnet-upstream.conf`(upstream)；删除默认 server 块独占 80。
 - **SELinux**：CentOS7 Enforcing 会拒绝 nginx 连 upstream（502/Permission denied）。必须 `setsebool -P httpd_can_network_connect 1`（已固化进 deploy-frontend.sh）。
+- **XFF 防伪造**：nginx 边缘必须用 `proxy_set_header X-Forwarded-For $remote_addr;`（覆盖而非追加），否则客户端自带 XFF 可伪造 IP 绕过区域判定；配置见 deploy/nginx/crossnet.conf。
 - **共享存储**：双活后端不能各用本地磁盘，否则跨节点下载找不到文件。BE1 export `/opt/crossnet/storage`(rw,sync,no_root_squash) 给 .106；BE2 fstab `_netdev` 挂载。
 - 后端 systemd：`crossnet-backend.service`，Environment 注入 DB/端口/STORAGE_ROOT；`Restart=on-failure`。
 - 防火墙：FE 80、BE 8080、BE1 nfs/mountd/rpc-bind。
