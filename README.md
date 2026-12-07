@@ -1,0 +1,132 @@
+# 跨网文件传输系统（Crossnet Transfer）
+
+面向双网隔离场景的企业文件交换平台：分片断点续传、可配置审批流、IP 区域通道、安全检测、双门户管理与自动化发布。
+
+- 后端：Spring Boot 3.5.3 / Java 21（本机开发可用 JDK 21，构建 target 21）
+- 前端：Vue 3 + Element Plus + Vite + ECharts
+- 数据库：MySQL 8.4
+- CI/CD：Jenkins（SCM 轮询）+ nginx 双前端 + 双后端
+
+## 功能概览
+
+**用户端（`/`）**
+- 工作台、我的传输、审批工作台（待办/已办/我发起）、接收箱
+- 分片上传 + 断点续传 + SHA-256 完整性校验
+- 下载有效期、次数限制、目标区域 IP 校验
+- 审批转审、超时提醒、任务事件时间轴、安全证据卡
+
+**管理端（`/admin`，ADMIN）**
+- 系统信息、系统配置（运行时生效）
+- 用户、角色（权限点）、区域（CIDR）、审批流、定时任务
+- 邮件模板与发送记录（失败自动重试/人工重发）
+- 统计看板、审计日志
+
+**安全与管控**
+- 高危扩展名拦截 + Tika 真实类型识别
+- IP 驱动区域：区域配置 CIDR（可重叠），通道为有序区域对（src→dst）
+- 下载必须满足：当前 IP 解析到任务目标区域
+- 反代 XFF 防伪造（nginx 边缘覆盖 + 后端可信代理解析）
+- 全链路审计与任务事件
+
+## 快速开始（本地开发）
+
+前置：JDK 21、Node 18+、Maven、MySQL（可用虚拟机）。
+
+```powershell
+# 1) 本地 JDK 配置（项目级，不改系统全局）
+copy jdk-config.sample.cmd jdk-config.cmd
+# 编辑 jdk-config.cmd 填写 JDK21 路径
+
+# 2) 数据库配置
+copy db-config.sample.cmd db-config.cmd
+# 填写 MySQL 地址/账号/密码；首次执行 sql/init.sql 建库
+
+# 3) 启动
+start-backend.cmd
+start-frontend.cmd
+```
+
+访问 http://localhost:5173 。
+
+演示账号（首次启动自动创建）：
+
+| 角色 | 账号 | 密码 |
+|---|---|---|
+| 管理员 | admin | admin123 |
+| 审批员 | approver | approver123 |
+| 内网用户 | alice | alice123 |
+| 外网用户 | bob / carol | bob123 / carol123 |
+
+## 测试
+
+```powershell
+npm test                                   # 后端 67 + 前端 26 单测/集成测试
+node scripts/e2e-test.mjs                  # 端到端 48 项断言（需后端运行）
+powershell -File scripts/verify-all.ps1    # 单测 + 构建 + E2E 全量门禁
+```
+
+后端测试使用 H2（MySQL 兼容模式），无需外部数据库。
+
+## 部署拓扑
+
+```
+用户 → nginx FE1(.103) / FE2(.104) 静态资源 + /api 反代
+                └─ upstream → BE1(.105):8080 / BE2(.106):8080
+BE1/BE2 → MySQL(.101)；BE1 通过 NFS 共享存储给 BE2
+Jenkins(.102) → 构建并 ssh/scp 发布到 FE1/FE2 + BE1/BE2
+```
+
+关键点：双活后端必须共享存储（NFS）；nginx 需 `httpd_can_network_connect` 且覆盖 `X-Forwarded-For` 防伪造。详见 [部署文档](docs/spec/deployment.md)。
+
+## 自动化发布
+
+- 代码托管：GitHub
+- Jenkins Job `crossnet-transfer`：每分钟轮询 SCM，发现新提交自动构建
+- 流水线：构建后端/前端 → 部署到 4 台 VM → 健康检查（见 [Jenkinsfile](Jenkinsfile) 与 `deploy/`）
+- Jenkins 容器直连 GitHub 受限时，SCM 使用 ghfast 代理源（见部署文档）
+
+```text
+git push origin main  →  ≤1 分钟 → Jenkins 构建 → 自动发布 4 台节点
+```
+
+## 目录结构
+
+```
+backend/        Spring Boot 后端（controller/service/entity/repository/security/dto）
+frontend/       Vue3 前端（用户端 + 管理端双门户）
+deploy/         部署脚本与 nginx 配置
+scripts/        E2E、验证、清理、后端构建/测试包装
+docs/spec/      产品/架构/API/数据模型/测试/部署规格
+docs/decisions/ 架构决策记录（ADR）
+docs/tasks/     任务板
+sql/            建库脚本
+tools/          本地 Maven（gitignore）
+```
+
+## 文档索引
+
+- [产品规格](docs/spec/product.md)
+- [架构设计](docs/spec/architecture.md)
+- [API 契约](docs/spec/api.md)
+- [数据模型与状态机](docs/spec/data-model.md)
+- [测试策略](docs/spec/testing.md)
+- [部署与发布](docs/spec/deployment.md)
+- [AI 开发契约（AGENTS）](AGENTS.md)
+
+## 配置要点
+
+- `JWT_SECRET`：生产必须替换默认值
+- `MAIL_ENABLED=true` + SMTP 配置后才会发信/自动重试
+- 区域 `ip_ranges` 使用 CIDR，可配置 `exclude_ranges`；`app.security.trusted-proxies` 控制可信 XFF 来源
+- 运行时配置可在管理端「系统配置」修改，无需重启
+
+## 已知限制
+
+- 单服务双端模拟跨网摆渡；真实双节点中继待实现
+- 会签 `signType=ALL` 暂按或签（ANY）处理
+- 病毒扫描/DLP/通道 IP 策略（除区域 CIDR 外）尚未接入
+- 文件到期仅禁止下载，未做定时物理清理
+
+## License
+
+Internal use only.
