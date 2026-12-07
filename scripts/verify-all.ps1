@@ -10,6 +10,16 @@ try {
 } catch {
 }
 $root = Split-Path -Parent $PSScriptRoot
+$jdkConfig = Join-Path $root 'jdk-config.cmd'
+if (Test-Path $jdkConfig) {
+    Get-Content $jdkConfig | ForEach-Object {
+        if ($_ -match 'set\s+"JAVA_HOME=([^"]+)"') {
+            $env:JAVA_HOME = $Matches[1]
+            $env:PATH = "$($Matches[1])\bin;$env:PATH"
+        }
+    }
+    if ($env:JAVA_HOME) { Write-Host "JDK: $env:JAVA_HOME" }
+}
 $mvn = Join-Path $root 'tools\apache-maven-3.9.9\bin\mvn.cmd'
 
 if (-not $SkipTests) {

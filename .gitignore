@@ -12,6 +12,7 @@ storage/
 # local tooling / secrets
 tools/
 db-config.cmd
+jdk-config.cmd
 
 # IDE
 .idea/

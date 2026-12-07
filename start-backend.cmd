@@ -3,6 +3,14 @@ setlocal
 cd /d "%~dp0"
 
 if exist "db-config.cmd" call "db-config.cmd"
+if exist "jdk-config.cmd" call "jdk-config.cmd"
+if exist "tools\jdk21\bin\java.exe" (
+  if "%JAVA_HOME%"=="" set "JAVA_HOME=%~dp0tools\jdk21"
+)
+if not "%JAVA_HOME%"=="" (
+  set "PATH=%JAVA_HOME%\bin;%PATH%"
+  echo JDK: %JAVA_HOME%
+)
 
 if "%SERVER_PORT%"=="" set SERVER_PORT=8080
 if "%DB_HOST%"=="" set DB_HOST=127.0.0.1

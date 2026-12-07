@@ -23,6 +23,9 @@
 ## 3. 常用命令
 
 ```powershell
+# 本地 JDK21（项目级，不改系统全局）：复制样例并填路径；start-backend / verify-all / npm 脚本会读取
+copy jdk-config.sample.cmd jdk-config.cmd
+
 # 数据库配置（首次）
 copy db-config.sample.cmd db-config.cmd   # 填入虚拟机 MySQL 信息
 
