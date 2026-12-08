@@ -73,15 +73,15 @@ backend/                 Spring Boot 后端
     entity/              JPA 实体与枚举（含 SecurityLevel / DlpRule / ScanStatus / DlpSeverity / DlpAction）
     repository/          Spring Data JPA
     security/            JWT、CustomUserDetails、CurrentUser、IpUtil（CIDR）、ClientIpResolver（可信代理/XFF）
-    service/             Task/Upload/Batch/Storage/User/Audit/FileTypeGuard/DownloadPolicy/Stats/Notification/ApprovalTimeout/Mail/TaskEvent/SecurityLevel/RetentionCleanup/Crypto/ClamAvScanner(VirusScanner)/DlpService/DlpRuleService/ScanPolicy
+    service/             Task/Upload/Batch/Storage/User/Audit/FileTypeGuard/DownloadPolicy/Stats/Notification/ApprovalTimeout/Mail/TaskEvent/SecurityLevel/RetentionCleanup/Crypto/ClamAvScanner(VirusScanner)/DlpService/DlpRuleService/ScanPolicy/PreviewService
   src/test/java/         后端单元测试 + MockMvc 集成测试（H2）
   src/test/resources/    application-test.yml（H2 MySQL 模式）
 frontend/                Vue 3 前端
   src/api/               axios 封装与 API 集合
-  src/components/        UploadDialog、TaskDetailDrawer、TaskStatusTag、DownloadDialog
+  src/components/        UploadDialog、TaskDetailDrawer、TaskStatusTag、DownloadDialog、PreviewDialog
   src/composables/       useWideScreen、useZones、useSecurityLevels
   src/views/             登录、工作台、传输、批量传输、审批工作台、接收箱、统计看板、用户、邮件、审计、密级管理、DLP 规则
-  src/utils/             格式化、Chunker（断点续传上传）、downloader（Range 下载/断点记录）
+  src/utils/             格式化、Chunker（断点续传上传）、downloader（Range 下载/断点记录）、preview（预览 MIME 判断）
 scripts/                 e2e 验收、构建验证、数据清理 SQL
 sql/init.sql             建库脚本（表由 JPA 自动创建）
 storage/                 quarantine（隔离区）/ released（接收区），勿提交
@@ -117,6 +117,7 @@ docs/                    spec / decisions / tasks
 24. 有效期与留存清理：请求 `expireDays` 优先（0=无到期），否则按密级 `retentionDays`（0=永久）；只有 `status∈{TRANSFERRED,RECEIVED}`、`expireAt<=now`、`purgedAt` 为空的到期任务可被 `retention-cleanup` 清理。清理须：删除 released 文件 → `releasedPath=null` → `purgedAt=now` → 写 `RETENTION_PURGED` 事件与“留存清理”审计；清理后下载（含 download/start 与令牌内容）返回 403 且 `permissions.canDownload=false`。加密任务删除密文并清空 `encryptionIv/wrappedKey`（crypto-erase）；历史明文任务仅在 `secureDelete` 密级下随机覆写后删除（legacy overwrite），不得宣称物理擦除。
 25. 静态加密（B1b）：新上传在 SHA-256/Tika 通过后必须由 `CryptoService` 以 AES-256-GCM 加密（每文件随机 DEK + 文件 IV），明文 `payload.bin` 必须删除；`encrypted=true` 且 `encryptionIv/wrappedKey` 非空。KEK 只经环境变量 `app.crypto.kek` 注入，禁止落库、写日志、进配置目录或任何 DTO；`wrappedKey` 仅存 KEK 包裹后的 DEK。所有下载路径（旧 GET、令牌 Range、批量 ZIP）必须经解密流；Range 从头解密并丢弃 skip 字节，`Content-Length` 用明文 `fileSize`。旧密钥/元数据不得跨文件复用，秒传复制密文时同步复制加密元数据。
 26. 安全扫描（B2）：`UploadService.complete` 必须在 Tika 检测后、加密前对明文 payload 依次执行 `VirusScanner`（默认关闭 → SKIPPED）与 `DlpService`，结论写 `virusScanStatus/Detail/ScannedAt`、`dlpStatus/Detail/ScannedAt`（detail ≤500/≤2000，不含文件内容或匹配原文）。处置只在“命中”时阻断：病毒 `INFECTED` 且 `app.scan.action=BLOCK`、DLP `HIT` 且命中规则 `action=BLOCK`；ERROR/SKIPPED 永不阻断。阻断必须清理分片与隔离区、`uploadStatus=NOT_STARTED`、写 `VIRUS_BLOCKED`/`DLP_BLOCKED` 事件与“病毒拦截”/“DLP 拦截”审计，且证据必须在返回 400 前提交（`TransactionTemplate`，禁止事务内抛异常回滚）。批量子任务逐文件扫描；秒传复制源任务结论。DLP 规则只经 `DlpRuleService`/`/api/admin/dlp-rules` 管理（admin:access）并写审计。
+27. 在线预览（C）：`GET /tasks/{id}/preview[/meta]` 权限与详情同源（发送人/接收人/审批员、含 admin:access），`purgedAt` 非空一律 403「文件已按留存策略清理」；文件优先 `releasedPath` 否则隔离区，加密任务必须经 `CryptoService` 解密流且**不得落地临时明文**。只允许 PDF、位图（png/jpeg/gif/webp/bmp）与 `text/*`（统一按 `text/plain; charset=UTF-8` 输出，禁止内联 HTML/SVG）；超过 `app.preview.max-bytes`（默认 20MB）返回 413，文本只返回前 200KB 并注明截断；响应固定 `Content-Disposition: inline`、`Cache-Control: no-store`、`X-Content-Type-Options: nosniff`。预览不计数，每次成功预览写“预览文件”审计且不含文件内容；水印仅为客户端 DOM 叠加（显示名 + 预览时间 + 禁止外传），禁止宣称服务端防篡改或防截屏。
 
 ## 6. 编码规范
 
@@ -156,6 +157,9 @@ docs/                    spec / decisions / tasks
 - 扫描拦截的 400 必须在事务提交之后抛出（`UploadService.complete` 用 `TransactionTemplate`）。若改回 `@Transactional` + 事务内抛 `ApiException`，`uploadStatus`、扫描结论、`VIRUS_BLOCKED/DLP_BLOCKED` 事件与审计全部回滚，只剩文件被删除。
 - 不得在任何日志/审计/DTO/前端输出文件内容或 DLP 匹配原文；`dlpDetail` 只写规则名/次数，`/admin/dlp-rules/test` 只返回 `{matched,matchCount}`。规则 `pattern` 必须可编译，规则名唯一，变更写审计。
 - 扫描/加密相关的测试用 `@TestConfiguration @Primary` 替换 `VirusScanner`（不要启动真实 clamd）；`ScanDlpIntegrationTest` 使用独立 H2 库与临时存储，避免与既有加密/明文测试互相影响。
+- 预览端点直接同步写 `HttpServletResponse`（不返回 `StreamingResponseBody`，避免 ASYNC 派发与额外鉴权差异）；403/413/415 必须在写 header 前抛出，否则状态码已提交。文本统一 `text/plain; charset=UTF-8` 输出，禁止回显 `text/html`/SVG，`X-Content-Type-Options: nosniff` 不得移除。
+- 预览审计写日志所在方法必须可写事务（`PreviewService.prepare` 为 `@Transactional`，`meta` 只读）；预览不消耗下载次数，不要复用 `DownloadPolicy` 计数逻辑。
+- `TaskDetailDrawer` 现在挂载 `PreviewDialog`（内部 `useAuthStore`）：任何直接 mount 该抽屉/含预览弹窗的组件测试必须安装 `createPinia()`。
 
 ## 8. 变更协议（AI 开发流程）
 

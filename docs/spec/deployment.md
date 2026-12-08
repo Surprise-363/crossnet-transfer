@@ -47,6 +47,7 @@ Jenkins 192.168.113.102:8080  --轮询 GitHub--> 构建 --> ssh/scp 部署 FE1/F
   配置（`/admin/config` 或环境变量，除 KEK 外均可运行时修改）：`app.scan.clamav.enabled=true`、`host`/`port`（默认 127.0.0.1:3310）、`timeout-ms=30000`、`app.scan.action=WARN|BLOCK`（默认 WARN 告警放行）。防火墙只需对 BE 本机或内网放行 3310/TCP，禁止对用户网段暴露。
   注意：clamd 的 `StreamMaxLength` 小于文件大小时会返回 ERROR（记为 `virusScanStatus=ERROR` 并放行）；大文件场景建议调大或保持“告警放行”。
 - **DLP**：默认开启（`app.dlp.enabled=true`），种子规则（身份证/银行卡/手机号）全部 WARN；在 `/admin/dlp` 调整规则或动作。文本抽取上限 `app.dlp.extract-limit-bytes`（默认 5MB），不解析图片/扫描件（无 OCR），压缩包内的嵌套文件不扫描。
+- **在线预览（C）**：`GET /api/tasks/{id}/preview` 返回 `Content-Disposition: inline` 的 PDF/位图/文本，默认上限 `app.preview.max-bytes=20MB`（可经 `/admin/config` 调整），文本只返回前 200KB 并注明截断；Office 文档不支持在线预览，需下载后查看。预览读取同一 NFS 共享存储的接收区/隔离区文件，加密文件需各节点同一 `CRYPTO_KEK`；nginx 无需额外配置（`Content-Type/Content-Disposition/Cache-Control/X-Content-Type-Options` 透传），大文件预览可沿用 `/api/` 的 `proxy_buffering off;`。前端水印（显示名 + 预览时间 + 禁止外传）为浏览器 DOM 叠加，不写入文件、不防篡改。预览不消耗下载次数，写“预览文件”审计。
 - 删除/清理运行时文件时注意双活：隔离区/接收区在 NFS 共享路径，扫描只读取文件，不产生额外本地副本；`payload.bin` 仍是加密前唯一明文形态（扫描后立即加密/删除）。
 - SSH 部署免密：root + 宿主机 id_ed25519；Jenkins 凭据 id `crossnet-ssh-key`。
 

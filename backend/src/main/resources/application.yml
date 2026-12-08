@@ -84,6 +84,9 @@ app:
   dlp:
     enabled: ${DLP_ENABLED:true}
     extract-limit-bytes: ${DLP_EXTRACT_LIMIT_BYTES:5242880}
+  # 在线预览（PDF/图片/文本）：单文件上限，文本仅返回前 200KB 并注明截断；Office 不在预览范围内。
+  preview:
+    max-bytes: ${PREVIEW_MAX_BYTES:20971520}
   jobs:
     scan-interval-ms: ${JOB_SCAN_INTERVAL_MS:30000}
     initial-delay-ms: ${JOB_INITIAL_DELAY_MS:30000}

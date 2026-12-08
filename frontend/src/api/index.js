@@ -31,6 +31,13 @@ export const downloadApi = {
   start: (id) => http.post(`/tasks/${id}/download/start`)
 }
 
+export const previewApi = {
+  // 预览能力探测：{supported,mime,size}，用于显示/隐藏“预览”按钮
+  meta: (id) => http.get(`/tasks/${id}/preview/meta`),
+  // 预览内容以 blob 拉取（带 Authorization），由组件生成 objectURL；错误体亦为 JSON Blob
+  preview: (id) => http.get(`/tasks/${id}/preview`, { responseType: 'blob' })
+}
+
 export const batchApi = {
   // files: [{fileName,fileSize,fileSha256,chunkSize}]，1..50 个；每个文件生成一个子任务
   create: (payload) => http.post('/batches', payload),

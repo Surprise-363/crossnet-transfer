@@ -6,12 +6,12 @@
 
 | 层级 | 范围 | 技术 | 命令 | 数量基线 |
 |---|---|---|---|---|
-| 后端单元 | 存储/JWT（含下载令牌）/下载策略/类型检测/邮件模板记录/通知/超时/邮件重试/任务调度/加密（往返/篡改/错误 KEK/skip）/DLP 规则匹配/ClamAV 协议与响应/处置决策 | JUnit 5 + 临时目录 + Mockito + 本地 ServerSocket | `mvn test` | 约 63 |
-| 后端集成 | 全流程 + 转审/事件/统计/限制/RBAC/区域/审批流多级/定时任务/旧库迁移 + 批量/ZIP/秒传 + Range 断点续传下载 + 密级/留存清理 + 加密存储/解密下载/crypto-erase/明文兼容 + 病毒扫描/DLP（mock ClamAV、DLP 阻断与放行、正则测试接口） | Spring Boot + MockMvc + H2(MySQL 模式，独立库隔离) | `mvn test` | 约 30 |
-| 前端单元 | 格式化/下载策略/事件映射/上传器/下载器（Range 续传）/状态标签/useZones/useSecurityLevels/审批流页/定时任务页/批量页/密级管理页/DLP 规则页（CRUD+正则测试） | Vitest + jsdom + Vue Test Utils | `npm test` | 41 |
-| 端到端 | 真实 MySQL + 真实 HTTP 多账号全流程 + 转审/事件/统计/类型/限制/邮件模板 + Range 下载/批量 ZIP/秒传 + 密级/留存 + 加密标记/配置目录 + 病毒扫描 SKIPPED/DLP 命中与规则库 | Node 原生 fetch | `node scripts/e2e-test.mjs` | 89 断言 |
+| 后端单元 | 存储/JWT（含下载令牌）/下载策略/类型检测/邮件模板记录/通知/超时/邮件重试/任务调度/加密（往返/篡改/错误 KEK/skip）/DLP 规则匹配/ClamAV 协议与响应/处置决策/预览类型白名单与 MIME 规范化 | JUnit 5 + 临时目录 + Mockito + 本地 ServerSocket | `mvn test` | 约 66 |
+| 后端集成 | 全流程 + 转审/事件/统计/限制/RBAC/区域/审批流多级/定时任务/旧库迁移 + 批量/ZIP/秒传 + Range 断点续传下载 + 密级/留存清理 + 加密存储/解密下载/crypto-erase/明文兼容 + 病毒扫描/DLP（mock ClamAV、DLP 阻断与放行、正则测试接口）+ 在线预览（加密文本解密、收发双方、403/415/purge/meta/审计） | Spring Boot + MockMvc + H2(MySQL 模式，独立库隔离) | `mvn test` | 约 45 |
+| 前端单元 | 格式化/下载策略/事件映射/上传器/下载器（Range 续传）/状态标签/useZones/useSecurityLevels/审批流页/定时任务页/批量页/密级管理页/DLP 规则页（CRUD+正则测试）/预览 MIME 判断/PreviewDialog（文本/图片/水印/错误/revoke） | Vitest + jsdom + Vue Test Utils | `npm test` | 49 |
+| 端到端 | 真实 MySQL + 真实 HTTP 多账号全流程 + 转审/事件/统计/类型/限制/邮件模板 + Range 下载/批量 ZIP/秒传 + 密级/留存 + 加密标记/配置目录 + 病毒扫描 SKIPPED/DLP 命中与规则库 + 在线预览（文本 200/内容一致、meta supported、无关用户 403、不支持类型 415） | Node 原生 fetch | `node scripts/e2e-test.mjs` | 94 断言 |
 
-后端合计 106 项测试全绿；前端 41 项全绿；E2E 89 项断言全绿。
+后端合计 111 项测试全绿；前端 49 项全绿；E2E 94 项断言全绿。
 
 ## 2. 一键命令
 
@@ -52,6 +52,7 @@ ssh root@192.168.113.101 'set -a; . /root/mysql-root.env; set +a; docker exec -i
 - 加密改动：`CryptoServiceTest` 覆盖加解密往返、篡改密文 GCM 失败、错误 KEK、skip 读取、空文件、decryptTo/decryptToTemp；`CryptoStorageIntegrationTest`（显式 `app.crypto.enabled=true` + 固定 KEK）覆盖落盘密文、详情 `encrypted=true`、旧下载/令牌 Range/批量 ZIP 解密、秒传复制密文、purge 后 iv/wrappedKey 清空且下载 403、配置目录不含 KEK；`PlaintextLegacyIntegrationTest`（`app.crypto.enabled=false`）覆盖关闭加密的明文路径与 `secureDelete` 历史明文覆写审计。
 - 病毒扫描/DLP 改动：`DlpServiceTest` 覆盖单规则命中、多规则汇总、非法正则跳过、摘要不含原文、二进制类型跳过、关闭时 SKIPPED；`ClamAvScannerTest` 用本地 `ServerSocket` 模拟 clamd 返回 `stream: OK` / `<签名> FOUND`，并覆盖禁用、连接失败与响应解析；`ScanPolicyTest` 覆盖 WARN/BLOCK 处置决策；`ScanDlpIntegrationTest`（`@TestConfiguration @Primary` mock VirusScanner + 独立 H2 库 + 临时存储）覆盖默认 SKIPPED、DLP HIT 放行且加密仍生效、DLP BLOCK 400+清理+事件/审计、mock INFECTED 的 WARN/BLOCK、正则测试接口与 403。前端 `AdminDlpRulesView.test.js` 覆盖列表渲染、新建调用与测试接口。
 - 病毒扫描默认关闭，e2e 断言 `virusScanStatus=SKIPPED`；不要在 e2e 依赖真实 clamd。扫描在加密前执行，断言密文不含明文特征即可验证顺序。
+- 在线预览改动：`PreviewServiceTest` 覆盖类型白名单（PDF/位图/text/*）与 MIME 规范化；`PreviewIntegrationTest`（显式开启加密 + 独立 H2 库）覆盖加密文本经解密预览、发送人/接收人、无关用户 403、purge 后 403、不支持类型 415、meta supported 与“预览文件”审计；前端 `PreviewDialog.test.js` 覆盖文本/图片/PDF、水印文案、415/413 错误消息与关闭 revoke，`preview.test.js` 覆盖 MIME 判断。e2e 覆盖文本预览 200/内容一致、meta、403、415。
 - API 行为变化：同步 `docs/spec/api.md` 与 `scripts/e2e-test.mjs`。
 - 测试不得依赖执行顺序；不得写入真实 `storage/`；不得依赖手工数据。
 
@@ -84,3 +85,7 @@ ssh root@192.168.113.101 'set -a; . /root/mysql-root.env; set +a; docker exec -i
 - DLP 只抽取文本/文档类型：集成测试上传文本内容（如含手机号）才能得到 HIT；随机二进制为 `application/octet-stream` → SKIPPED，不要据此断言 CLEAN。
 - 扫描拦截路径依赖 `UploadService.complete` 的 TransactionTemplate 提交后抛错：若把 400 改为事务内抛出，`uploadStatus/扫描结论/事件/审计` 会被回滚，集成测试会失败。
 - DLP 阻断测试使用专属号码段（如 `199XXXXXXXX`）与唯一规则名，避免污染其它用例；`app.scan.action` 测试后必须恢复 WARN。
+- 预览接口直接同步写 `HttpServletResponse`（不返回 `StreamingResponseBody`）：MockMvc 无需 `asyncDispatch`；所有拒绝（403/413/415）必须在写响应头之前抛出，否则状态码已提交无法改为 JSON。
+- 预览文本断言按 UTF-8 解码；e2e 预览文本不要包含身份证/银行卡/手机号模式，否则 DLP 可能命中（虽默认 WARN 放行，但会改变证据断言）。
+- 预览 `Content-Length` 对文本是截断后的字节数（>200KB 时小于 `fileSize`），对图片/PDF 才等于明文 `fileSize`；加密任务不要用密文大小断言。
+- `TaskDetailDrawer` 现已挂载 `PreviewDialog`（内部使用 Pinia `useAuthStore`）：任何直接 mount 该抽屉的组件测试（如 `BatchesView.test.js`）必须安装 `createPinia()`，否则报 no active Pinia。

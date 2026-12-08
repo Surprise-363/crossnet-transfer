@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import ElementPlus from 'element-plus'
 import * as ElementPlusIconsVue from '@element-plus/icons-vue'
+import { createPinia } from 'pinia'
 import BatchesView from './BatchesView.vue'
 import { batchApi, channelApi, securityLevelApi, userApi, zoneApi } from '../api'
 
@@ -49,7 +50,7 @@ const batch = {
 
 function render() {
   return mount(BatchesView, {
-    global: { plugins: [ElementPlus], components: { ...ElementPlusIconsVue } }
+    global: { plugins: [ElementPlus, createPinia()], components: { ...ElementPlusIconsVue } }
   })
 }
 

@@ -12,9 +12,11 @@ import {
 } from '../utils/format'
 import { useWideScreen } from '../composables/useWideScreen'
 import { useZones } from '../composables/useZones'
+import { isPreviewableMime } from '../utils/preview'
 import TaskStatusTag from '../components/TaskStatusTag.vue'
 import TaskDetailDrawer from '../components/TaskDetailDrawer.vue'
 import DownloadDialog from '../components/DownloadDialog.vue'
+import PreviewDialog from '../components/PreviewDialog.vue'
 
 const isWide = useWideScreen()
 const { label: zoneLabel, load: loadZones } = useZones()
@@ -28,6 +30,8 @@ const detailVisible = ref(false)
 const detailTaskId = ref(null)
 const downloadVisible = ref(false)
 const downloadTask = ref(null)
+const previewVisible = ref(false)
+const previewTask = ref(null)
 
 async function load() {
   loading.value = true
@@ -71,6 +75,11 @@ async function receive(row) {
 function download(row) {
   downloadTask.value = row
   downloadVisible.value = true
+}
+
+function preview(row) {
+  previewTask.value = row
+  previewVisible.value = true
 }
 
 onMounted(() => {
@@ -131,9 +140,15 @@ onMounted(() => {
       <el-table-column label="摆渡时间" width="158">
         <template #default="{ row }"><span class="muted" style="font-size: 12px">{{ formatTime(row.transferredAt) }}</span></template>
       </el-table-column>
-      <el-table-column label="操作" width="190" :fixed="isWide ? 'right' : false">
+      <el-table-column label="操作" width="240" :fixed="isWide ? 'right' : false">
         <template #default="{ row }">
           <el-button link type="primary" @click="openDetail(row)">详情</el-button>
+          <el-button
+            v-if="isPreviewableMime(row.detectedMimeType)"
+            link
+            type="primary"
+            @click="preview(row)"
+          >预览</el-button>
           <el-button v-if="row.status === 'TRANSFERRED'" link type="success" @click="receive(row)">确认接收</el-button>
           <el-button
             v-if="row.status === 'TRANSFERRED' || row.status === 'RECEIVED'"
@@ -161,5 +176,6 @@ onMounted(() => {
 
     <TaskDetailDrawer v-model="detailVisible" :task-id="detailTaskId" @refresh="load" />
     <DownloadDialog v-model="downloadVisible" :task="downloadTask" @finished="load" />
+    <PreviewDialog v-model="previewVisible" :task="previewTask" />
   </div>
 </template>

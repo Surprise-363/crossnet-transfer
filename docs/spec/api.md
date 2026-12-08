@@ -41,6 +41,8 @@ Base URL：`/api`。除登录外均需 `Authorization: Bearer <JWT>`。
 | GET | /tasks/{id}/download | 接收人/管理员 | 二进制流（兼容旧调用）；下载者当前 IP 解析区域须包含任务目标区域，否则 403「当前 IP 不属于目标区域」；过期或次数用尽返回 403；已按留存策略清理（`purgedAt` 非空）返回 403「文件已按留存策略清理」；每次成功请求计数 +1；加密任务由服务端解密输出明文流，`Content-Length` 为明文大小 |
 | POST | /tasks/{id}/download/start | 接收人/管理员 | 断点续传起始：与旧下载同样的鉴权/目标区域/有效期/次数校验，**计数在此 +1**，返回 `{downloadToken,fileName,fileSize,fileSha256}`；令牌 JWT 绑定 taskId+userId，10 分钟有效 |
 | GET | /tasks/{id}/download/content?token= | 接收人/管理员 | 令牌下载内容：校验令牌 taskId/userId 与当前用户一致，支持单段 `Range`；有 Range 返回 206 + `Content-Range/Content-Length/Accept-Ranges: bytes`，无 Range 返回 200 整文件；**不重复计数**；加密任务 Range 从文件头逐帧解密并丢弃前 skip 字节；令牌无效/过期/与任务或用户不匹配返回 403 |
+| GET | /tasks/{id}/preview/meta | 发送人/接收人/审批员/管理员 | 预览能力探测：`{supported,mime,size}`；`supported=false` 表示类型不在预览白名单、超过大小上限或文件不存在；`purgedAt` 非空返回 403 |
+| GET | /tasks/{id}/preview | 发送人/接收人/审批员/管理员 | 在线预览二进制响应（`Content-Disposition: inline`）：支持 PDF/位图/文本；未摆渡读隔离区、已摆渡读接收区，加密任务服务端解密；类型不支持 415、超过 `app.preview.max-bytes` 413、已清理 403；每次成功预览写审计“预览文件”（不计数） |
 
 `permissions` 字段：`canUpload / canSubmit / canCancel / canApprove / canReject / canReceive / canDownload`，前端不得自行推断（`canDownload` 已包含有效期、次数与下载者 IP 属目标区域判断）。
 
@@ -53,6 +55,17 @@ Base URL：`/api`。除登录外均需 `Authorization: Bearer <JWT>`。
 - Range 只支持单段：`bytes=start-end` / `bytes=start-`；多段或越界返回 416 + `Content-Range: bytes */size`。
 - 令牌类型声明为 `download`，登录 JWT 不能用于该接口（403）。
 - 前端 `src/utils/downloader.js` 按 8MB 分块，`localStorage` 以 `crossnet_download_{taskId}` 记录已下载字节；同一会话内中断可从断点继续且复用令牌（不重复计数）。
+
+### 3.2 在线预览（C）
+
+- 权限与任务详情一致：发送人/接收人/审批员（含 `admin:access`）可预览，其他用户 403；`purgedAt` 非空 403「文件已按留存策略清理」。预览不消耗下载次数。
+- 文件选择：优先 `releasedPath`，否则隔离区 `quarantinePath`（加密任务为密文）。加密文件用解密流读取，**不落地临时明文**。
+- 允许类型：`application/pdf`、`image/png`、`image/jpeg`、`image/gif`、`image/webp`、`image/bmp`、`text/plain`，以及其余 `text/*`（统一按 `text/plain; charset=UTF-8` 输出，避免 HTML/SVG 在同源渲染执行脚本）；其他类型 415「暂不支持在线预览，请下载后查看」。Office 文档不做转换。
+- 大小上限：`app.preview.max-bytes`（默认 20971520 = 20MB，管理端可改）；超过返回 413。
+- 响应头：`Content-Type`（文本带 `charset=UTF-8`）、`Content-Length`（明文大小；文本截断后为截断后的长度）、`Content-Disposition: inline`（UTF-8 文件名）、`Cache-Control: no-store`、`X-Content-Type-Options: nosniff`。
+- 文本超过 200KB 时只返回前 200KB，并在末尾附加「[预览已截断：仅显示前 200KB，请下载后查看完整内容]」。
+- 每次成功预览写审计“预览文件”（任务号、文件名、类型），不记录文件内容。
+- 前端 `previewApi.meta` 决定按钮显隐；`PreviewDialog` 用 `previewApi.preview`（`responseType: 'blob'`）拉取并生成 objectURL，关闭时 revoke。水印为客户端叠加（当前用户显示名 + 预览时间 + 禁止外传），仅作追溯提醒。
 
 ## 4. 分片上传
 
@@ -158,3 +171,4 @@ FlowNode：`nodeOrder/name/approverType(PERMISSION|USER)/approverValue/signType(
 - 批量 ZIP 下载使用 `src/api/http.js` 的 `downloadBatchZip`（整体缓冲，不支持续传）。
 - 密级选项使用 `src/composables/useSecurityLevels.js`（会话内缓存 `/security-levels`，管理端变更后 refresh）；新建任务/批量下拉默认 B，任务/批次列表与详情展示密级标签；管理端页面 `/admin/levels`（`AdminSecurityLevelsView`）为密级 CRUD。
 - 病毒/DLP：管理端 `/admin/dlp`（`AdminDlpRulesView`）为规则 CRUD + 正则在线测试（`dlpApi`）；任务详情安全证据卡与传输/批量列表徽标展示 `virusScanStatus`/`dlpStatus`，不再显示“未接入”。
+- 在线预览：`src/api/index.js` 的 `previewApi.meta/preview`；`src/components/PreviewDialog.vue` 负责 blob 渲染、PDF iframe、文本 `<pre>` 与客户端水印；`TaskDetailDrawer` 与接收箱按 `preview/meta`（或 `utils/preview.js` 的 `isPreviewableMime`）显示“预览”。不引入 PDF.js。

@@ -578,6 +578,78 @@ try {
     `dlpDetail=${dlpDetail.task.dlpDetail}`)
   await api(`/tasks/${dlpTask.id}/cancel`, { method: 'POST', token: alice.token })
 
+  // 5.6 在线预览（C）：文本 200 + 内容一致、meta supported、无关用户 403、不支持类型 415
+  const previewMarker = `PREVIEW-OK-${Date.now()}`
+  const previewText = Buffer.from(
+    `跨网在线预览验收文本 ${previewMarker}\n第二行：仅用于预览，不含敏感信息。\n`, 'utf8')
+  const previewTask = await api('/tasks', {
+    method: 'POST',
+    token: alice.token,
+    body: {
+      title: 'E2E 在线预览测试',
+      receiverId: bobOption.id,
+      srcZoneCode: 'INNER',
+      dstZoneCode: 'OUTER',
+      fileName: 'e2e-preview-note.txt',
+      fileSize: previewText.length,
+      fileSha256: sha256(previewText),
+      chunkSize: 1024 * 1024,
+      maxDownloads: 0
+    }
+  })
+  await api(`/tasks/${previewTask.id}/upload/init`, { method: 'POST', token: alice.token })
+  await fullUpload(previewTask.id, alice.token, previewText, 1024 * 1024)
+  await api(`/tasks/${previewTask.id}/upload/complete`, { method: 'POST', token: alice.token })
+
+  const previewMeta = await api(`/tasks/${previewTask.id}/preview/meta`, { token: alice.token })
+  check('文本任务 meta 支持预览且类型/大小正确',
+    previewMeta.supported === true && previewMeta.mime === 'text/plain' && previewMeta.size === previewText.length,
+    JSON.stringify(previewMeta))
+
+  const previewRes = await rawFetch(`/tasks/${previewTask.id}/preview`, { token: alice.token })
+  const previewBuf = Buffer.from(await previewRes.arrayBuffer())
+  check('发送人预览文本返回 200 且内容一致（服务端解密）',
+    previewRes.status === 200
+      && (previewRes.headers.get('content-type') || '').startsWith('text/plain')
+      && previewBuf.toString('utf8').includes(previewMarker),
+    `status=${previewRes.status}, type=${previewRes.headers.get('content-type')}`)
+  check('预览响应为 inline 且禁用缓存并加 nosniff',
+    (previewRes.headers.get('content-disposition') || '').startsWith('inline')
+      && previewRes.headers.get('cache-control') === 'no-store'
+      && previewRes.headers.get('x-content-type-options') === 'nosniff',
+    JSON.stringify({
+      disposition: previewRes.headers.get('content-disposition'),
+      cache: previewRes.headers.get('cache-control')
+    }))
+
+  const carolPreviewRes = await rawFetch(`/tasks/${previewTask.id}/preview`, { token: carol.token })
+  check('无关用户预览返回 403', carolPreviewRes.status === 403, `status=${carolPreviewRes.status}`)
+
+  const binaryPayload = crypto.randomBytes(1024)
+  const binaryTask = await api('/tasks', {
+    method: 'POST',
+    token: alice.token,
+    body: {
+      title: 'E2E 预览不支持类型',
+      receiverId: bobOption.id,
+      srcZoneCode: 'INNER',
+      dstZoneCode: 'OUTER',
+      fileName: 'e2e-preview-binary.bin',
+      fileSize: binaryPayload.length,
+      fileSha256: sha256(binaryPayload),
+      chunkSize: 1024 * 1024,
+      maxDownloads: 0
+    }
+  })
+  await api(`/tasks/${binaryTask.id}/upload/init`, { method: 'POST', token: alice.token })
+  await fullUpload(binaryTask.id, alice.token, binaryPayload, 1024 * 1024)
+  await api(`/tasks/${binaryTask.id}/upload/complete`, { method: 'POST', token: alice.token })
+  const unsupportedRes = await rawFetch(`/tasks/${binaryTask.id}/preview`, { token: alice.token })
+  check('不支持类型预览返回 415', unsupportedRes.status === 415, `status=${unsupportedRes.status}`)
+
+  await api(`/tasks/${previewTask.id}/cancel`, { method: 'POST', token: alice.token })
+  await api(`/tasks/${binaryTask.id}/cancel`, { method: 'POST', token: alice.token })
+
   // 6. 审计与统计
   const audits = await api('/audit-logs?keyword=&page=1&size=100', { token: admin.token })
   const actions = audits.items.map((a) => a.action)

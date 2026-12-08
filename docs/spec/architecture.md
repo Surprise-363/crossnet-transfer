@@ -39,6 +39,7 @@ flowchart LR
 | 文件加密 | AES-256-GCM 静态加密、DEK/KEK 包裹、解密流、crypto-erase | CryptoService / TransferTask(encrypted/encryptionIv/wrappedKey/keyVersion) |
 | 病毒扫描 | clamd TCP INSTREAM 流式扫描、结果解析、可 mock | VirusScanner / ClamAvScanner |
 | DLP 检测 | 规则库 CRUD、Tika 文本抽取、正则匹配与处置 | DlpService / DlpRuleService / DlpRuleInitializer / ScanPolicy |
+| 在线预览 | PDF/图片/文本预览、大小上限、文本截断、客户端水印 | PreviewService（后端）/ PreviewDialog、utils/preview.js（前端） |
 
 前端为单应用双门户：用户端 `/`（LayoutView）与管理端 `/admin`（AdminLayoutView），按角色/权限路由守卫。
 调度模型：JobScheduler 每 30s 扫描到期 enabled 任务驱动 handler（approval-timeout、mail-retry、retention-cleanup），不再使用分散的 @Scheduled 业务注解。
@@ -233,6 +234,36 @@ sequenceDiagram
 - **处置**：病毒仅对 INFECTED 且 `app.scan.action=BLOCK` 阻断；DLP 仅命中的规则 `action=BLOCK` 时阻断；ERROR/SKIPPED 永不阻断。
 - **秒传**：复用源任务的扫描结论（同一份文件内容），不重复扫描。
 
+### 3.8 在线预览与动态水印（C）
+
+预览不做 Office 转换：仅 PDF、常见位图与纯文本（含其余 `text/*`，统一按 `text/plain` 输出）。
+权限与详情一致（发送人/接收人/审批员/管理员）；文件优先取接收区，未摆渡取隔离区；加密文件经
+`CryptoService.openDecryptedStream` 解密后直接写入 `HttpServletResponse`（同步写，避免异步派发）。
+文本只返回前 200KB 并在末尾注明截断；预览不消耗下载次数，成功一次写“预览文件”审计。
+
+```mermaid
+sequenceDiagram
+  participant FE as 前端 PreviewDialog
+  participant API as TaskController
+  participant PS as PreviewService
+  participant CR as CryptoService
+  participant FS as released / quarantine
+  FE->>API: GET /tasks/{id}/preview/meta
+  API->>PS: 权限/清理/类型/大小/文件存在
+  PS-->>FE: {supported,mime,size}（决定按钮显隐）
+  FE->>API: GET /tasks/{id}/preview（blob）
+  API->>PS: prepare（校验 + 写“预览文件”审计）
+  PS->>FS: 选择 released → quarantine
+  API->>CR: 加密任务解密流（不落地临时明文）
+  API-->>FE: 200 inline + no-store + nosniff（Content-Length=明文大小）
+  FE->>FE: 图片 <img> / PDF iframe / 文本 <pre> 转义
+  FE->>FE: 覆盖层平铺“显示名 + 预览时间 + 禁止外传”水印
+```
+
+- 水印为客户端 DOM 覆盖层（旋转 -25°、opacity≈0.12、pointer-events:none），只作追溯提醒，**不防篡改**，可被开发者工具移除；服务端不生成水印、不改写文件。
+- 预览类型/大小不满足时分别返回 415/413；响应头固定 `Content-Disposition: inline`、`Cache-Control: no-store`、`X-Content-Type-Options: nosniff`；文本统一按 `text/plain; charset=UTF-8` 输出，避免 HTML/SVG 在同源下执行脚本。
+- 加密任务预览只在响应流中出现明文，不写临时文件；双活部署仍需共享存储（NFS）与同一 KEK。
+
 ## 4. 存储布局
 
 ```
@@ -250,6 +281,7 @@ storage/
 - B1b 起，新上传在 SHA-256/Tika 校验通过后立即加密：明文 `payload.bin` → `payload.enc`（AES-256-GCM），随后删除明文；任务 `quarantinePath` 指向 `payload.enc`。
 - 留存到期清理：加密任务删除密文并清空 `encryptionIv/wrappedKey`（销毁密钥即 crypto-erase）；历史明文任务在 `secureDelete` 密级下尽力用随机字节覆写后删除（legacy overwrite），均清空 `releasedPath` 并置 `purgedAt`。
 - 秒传复用 released 文件时先复制到 `quarantine/{newTaskId}/payload.bin.tmp`（同目录临时文件 + 原子重命名）；源任务加密时复制的是密文及 `encrypted/encryptionIv/wrappedKey/keyVersion` 元数据，不重新加密。
+- 在线预览直接从 `releasedPath`（或隔离区密文）流式输出，**不产生明文临时文件**；文本截断在内存中完成（≤200KB），图片/PDF 按明文大小分块写出。
 
 ## 5. 数据与事务
 
@@ -273,6 +305,7 @@ storage/
 - CORS 仅允许配置来源；上传限制单请求 64MB；分片上限 32MB；下载响应暴露 `Content-Disposition/Content-Range/Accept-Ranges`。
 - 病毒/DLP 结论只保存状态与摘要（病毒签名名、规则名与次数），**任何日志、审计、DTO、前端都不得出现文件内容或匹配原文**；
   正则测试接口同样只返回是否匹配与次数。DLP 规则本身只对管理员可见。
+- 在线预览：权限与详情同源（发送人/接收人/审批员/管理员），已清理任务一律 403；类型白名单与 20MB 上限分别防 XSS/内存放大；文本强制 `text/plain` 输出并 `nosniff`；预览写审计但不计数、不暴露密钥字段。客户端水印不是防泄密控制，需与审计、下载权限配合使用。
 
 ## 7. 配置与部署
 
@@ -296,6 +329,7 @@ storage/
 | app.scan.action | WARN | 病毒命中处置：WARN 告警放行 / BLOCK 清理并拒绝上传完成（仅对 INFECTED 生效） |
 | app.dlp.enabled | true | DLP 检测总开关；关闭时记录 SKIPPED |
 | app.dlp.extract-limit-bytes | 5242880 | 文本抽取字节上限，超出部分不检测（详情会注明） |
+| app.preview.max-bytes | 20971520 | 在线预览单文件上限（20MB）；文本另截断到前 200KB；超限 413 |
 | app.transfer.default-expire-days | 7 | 默认有效期，0 为长期 |
 | app.transfer.default-max-downloads | 0 | 默认下载次数，0 为不限 |
 | app.notify.enabled | false | 邮件通知总开关 |
@@ -327,3 +361,5 @@ storage/
 - ClamAV 不可用/超时：记录 `virusScanStatus=ERROR` 与原因并放行（默认不阻断）；如合规要求“引擎故障即拒绝”，应另行调整 `ScanPolicy` 并更新本规格。
 - DLP 抽取超时/类型不可抽取：记录 SKIPPED 并放行；抽取上限之外的尾部内容不会被检测（详情注明截断）。
 - 误报处理：DLP 种子规则全部 WARN；管理员可停用/调整规则或临时关闭 `app.dlp.enabled`，调整写审计。
+- 预览失败：类型不支持 415、超过大小上限 413、已清理 403、文件缺失 404，均在写响应体前抛出并由全局异常处理返回 JSON；前端展示后端消息并提供“下载文件”路径。
+- 预览解密失败（密文篡改/KEK 不匹配）：响应已开始写出时中断连接，不返回明文；错误信息不含密钥。客户端水印叠加失败不影响预览内容。

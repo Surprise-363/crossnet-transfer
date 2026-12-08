@@ -50,6 +50,7 @@ public class ConfigService {
     public static final String SCAN_ACTION = "app.scan.action";
     public static final String DLP_ENABLED = "app.dlp.enabled";
     public static final String DLP_EXTRACT_LIMIT_BYTES = "app.dlp.extract-limit-bytes";
+    public static final String PREVIEW_MAX_BYTES = "app.preview.max-bytes";
     /**
      * KEK 只从环境变量读取，不注册进管理端目录、不落库；此常量仅作文档与测试引用。
      * 生产必须显式设置；未设置时 CryptoService 使用由 JWT secret 派生的开发默认 KEK。
@@ -137,6 +138,9 @@ public class ConfigService {
     @Value("${app.dlp.extract-limit-bytes:5242880}")
     private int dlpExtractLimitBytes;
 
+    @Value("${app.preview.max-bytes:20971520}")
+    private int previewMaxBytes;
+
     public ConfigService(SysConfigRepository configRepository, AuditService auditService) {
         this.configRepository = configRepository;
         this.auditService = auditService;
@@ -167,6 +171,7 @@ public class ConfigService {
         register(SCAN_ACTION, "scan", "病毒命中处置：WARN 告警放行（默认）| BLOCK 清理并拒绝", ValueType.STRING, scanAction);
         register(DLP_ENABLED, "dlp", "是否启用 DLP 敏感内容检测", ValueType.BOOLEAN, String.valueOf(dlpEnabled));
         register(DLP_EXTRACT_LIMIT_BYTES, "dlp", "DLP 文本抽取字节上限（超出部分不检测）", ValueType.INT, String.valueOf(dlpExtractLimitBytes));
+        register(PREVIEW_MAX_BYTES, "preview", "在线预览单文件大小上限（字节，默认 20MB）", ValueType.INT, String.valueOf(previewMaxBytes));
         reload();
     }
 

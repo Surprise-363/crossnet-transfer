@@ -12,6 +12,7 @@ import com.crossnet.transfer.dto.TaskCreateRequest;
 import com.crossnet.transfer.dto.TaskDetailDto;
 import com.crossnet.transfer.dto.TaskDto;
 import com.crossnet.transfer.service.CryptoService;
+import com.crossnet.transfer.service.PreviewService;
 import com.crossnet.transfer.service.TaskService;
 import jakarta.validation.Valid;
 import org.springframework.core.io.FileSystemResource;
@@ -37,6 +38,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.Arrays;
 import java.util.List;
 
 @RestController
@@ -45,10 +47,12 @@ public class TaskController {
 
     private final TaskService taskService;
     private final CryptoService cryptoService;
+    private final PreviewService previewService;
 
-    public TaskController(TaskService taskService, CryptoService cryptoService) {
+    public TaskController(TaskService taskService, CryptoService cryptoService, PreviewService previewService) {
         this.taskService = taskService;
         this.cryptoService = cryptoService;
+        this.previewService = previewService;
     }
 
     @PostMapping
@@ -111,6 +115,70 @@ public class TaskController {
     @PostMapping("/{id}/receive")
     public ApiResponse<TaskDto> receive(@PathVariable Long id) {
         return ApiResponse.ok(taskService.receive(id));
+    }
+
+    /**
+     * 预览能力探测：前端据此显示/隐藏“预览”按钮，避免点击后才 415。
+     */
+    @GetMapping("/{id}/preview/meta")
+    public ApiResponse<PreviewService.PreviewMeta> previewMeta(@PathVariable Long id) {
+        return ApiResponse.ok(previewService.meta(id));
+    }
+
+    /**
+     * 在线预览（PDF/图片/纯文本）：直接同步写入 HttpServletResponse（不走异步派发）。
+     * 文本以 UTF-8 返回并截断到 200KB（附截断说明）；加密任务经解密流读取，Content-Length 为明文大小。
+     */
+    @GetMapping("/{id}/preview")
+    public void preview(@PathVariable Long id, jakarta.servlet.http.HttpServletResponse response)
+            throws IOException {
+        PreviewService.PreviewContent content = previewService.prepare(id);
+        ContentDisposition disposition = ContentDisposition.inline()
+                .filename(content.fileName(), StandardCharsets.UTF_8)
+                .build();
+        response.setStatus(HttpStatus.OK.value());
+        response.setContentType(content.contentType());
+        response.setHeader(HttpHeaders.CONTENT_DISPOSITION, disposition.toString());
+        response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+        response.setHeader("X-Content-Type-Options", "nosniff");
+        try (InputStream in = openPreviewStream(content)) {
+            if (content.text()) {
+                byte[] buffer = in.readNBytes(PreviewService.TEXT_PREVIEW_LIMIT + 1);
+                boolean truncated = buffer.length > PreviewService.TEXT_PREVIEW_LIMIT;
+                if (truncated) {
+                    buffer = Arrays.copyOf(buffer, PreviewService.TEXT_PREVIEW_LIMIT);
+                }
+                String text = new String(buffer, StandardCharsets.UTF_8);
+                if (truncated) {
+                    text = text + "\n\n[预览已截断：仅显示前 200KB，请下载后查看完整内容]";
+                }
+                byte[] payload = text.getBytes(StandardCharsets.UTF_8);
+                response.setContentLength(payload.length);
+                response.getOutputStream().write(payload);
+            } else {
+                response.setContentLengthLong(content.plainSize());
+                byte[] buffer = new byte[64 * 1024];
+                long remaining = content.plainSize();
+                while (remaining > 0) {
+                    int read = in.read(buffer, 0, (int) Math.min(buffer.length, remaining));
+                    if (read < 0) {
+                        break;
+                    }
+                    response.getOutputStream().write(buffer, 0, read);
+                    remaining -= read;
+                }
+            }
+            response.getOutputStream().flush();
+        }
+    }
+
+    /** 预览内容流：加密任务经 CryptoService 解密；历史明文任务直接读文件。 */
+    private InputStream openPreviewStream(PreviewService.PreviewContent content) throws IOException {
+        if (content.encrypted()) {
+            return cryptoService.openDecryptedStream(content.path(), content.wrappedKey(),
+                    content.encryptionIv(), 0);
+        }
+        return new BufferedInputStream(Files.newInputStream(content.path()));
     }
 
     /**

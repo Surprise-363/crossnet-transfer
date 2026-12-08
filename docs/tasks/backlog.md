@@ -35,6 +35,7 @@
 | T-023 | B1a 密级体系 + 留存策略 + 到期物理清理 | done | 密级表与 A/B/C/D 种子、创建时密级/审批流/有效期解析、`retention-cleanup` 任务（普通删除）、清理后下载 403、管理端密级页与用户端密级下拉/标签。验证：`SecurityLevelRetentionIntegrationTest`、`useSecurityLevels.test.js`、`AdminSecurityLevelsView.test.js`；`mvn test` 74、`npm test` 37、`node scripts/e2e-test.mjs` 80 全绿 |
 | T-113 | B1b 文件静态加密（AES-256-GCM）+ 安全擦除 | done | `CryptoService`（每文件随机 DEK + KEK 包裹、分帧 GCM 流式解密、crypto-erase）；上传完成加密落盘并删除明文；摆渡保持密文；下载（旧接口/令牌 Range/批量 ZIP）透明解密且 Content-Length/SHA 按明文；秒传复制密文与密钥元数据；留存清理销毁 `wrapped_key/encryptionIv`，历史明文 `secureDelete` 走 legacy overwrite；管理端仅暴露 `app.crypto.enabled/key-version`，KEK 仅环境变量。验证：`CryptoServiceTest`、`CryptoStorageIntegrationTest`、`PlaintextLegacyIntegrationTest`；`mvn test` 85、`npm test` 37、`node scripts/e2e-test.mjs` 83 全绿 |
 | T-114 | B2 ClamAV 病毒扫描 + DLP 规则库（默认告警放行，可配置阻断） | done | `VirusScanner`/`ClamAvScanner`（clamd TCP INSTREAM，默认关闭）+ `DlpService`（Tika 文本抽取 ≤5MB、启用规则正则匹配、详情只含规则名/次数）+ `ScanPolicy`（病毒 INFECTED 按 `app.scan.action`，DLP 命中规则 BLOCK 才阻断）；管线固定在 SHA-256/Tika 与加密之间，拦截时清理 quarantine/chunks、回 `NOT_STARTED`、提交 `VIRUS_BLOCKED`/`DLP_BLOCKED` 事件与审计后返回 400；`DlpRule` 实体与种子（身份证/银行卡/手机号，全 WARN）、`/api/admin/dlp-rules` CRUD + `/test`；TaskDto 增加 virusScan*/dlp*，BatchDto 增加 virusAlert/dlpAlert；前端 `/admin/dlp`（CRUD + 正则在线测试）与证据卡/列表徽标。验证：`DlpServiceTest`、`ClamAvScannerTest`、`ScanPolicyTest`、`ScanDlpIntegrationTest`、`AdminDlpRulesView.test.js`；`mvn test` 106、`npm test` 41、`node scripts/e2e-test.mjs` 89 全绿 |
+| T-115 | C 在线预览（PDF/图片/文本）+ 动态水印 | done | `PreviewService`（权限同详情、released→quarantine 文件选择、加密经 `CryptoService` 解密流、类型白名单含 text/*、`app.preview.max-bytes` 默认 20MB→413、文本前 200KB 截断并注明、inline/no-store/nosniff、写“预览文件”审计、不计数）+ `GET /tasks/{id}/preview` 同步写响应与 `GET /tasks/{id}/preview/meta`；前端 `previewApi.meta/preview`、`PreviewDialog`（blob→objectURL、图片 `<img>`、PDF iframe、文本 `<pre>` 转义、水印覆盖层）、TaskDetailDrawer 与接收箱“预览”按钮。验证：`PreviewServiceTest`、`PreviewIntegrationTest`、`PreviewDialog.test.js`、`preview.test.js`；`mvn test` 111、`npm test` 49、`node scripts/e2e-test.mjs` 94 全绿 |
 
 ## 后续候选（todo）
 
@@ -55,6 +56,6 @@
 
 ## 当前状态摘要
 
-- 产品功能：v1.0 基线可用并已端到端验证；A 期“传输体验包”（断点续传下载、批量父子任务、ZIP 打包、同安全域秒传）、B1a（密级体系、留存策略、到期清理）、B1b（文件静态加密、crypto-erase）与 B2（ClamAV 病毒扫描 + DLP 规则库，默认告警放行）已交付。
+- 产品功能：v1.0 基线可用并已端到端验证；A 期“传输体验包”（断点续传下载、批量父子任务、ZIP 打包、同安全域秒传）、B1a（密级体系、留存策略、到期清理）、B1b（文件静态加密、crypto-erase）、B2（ClamAV 病毒扫描 + DLP 规则库，默认告警放行）与 C（在线预览 PDF/图片/文本 + 动态水印）已交付。
 - 工程形态：AI 可维护；规格、决策、任务、可执行验收齐备。
-- 已知限制：单服务模拟；大文件下载与批量 ZIP 受浏览器内存限制且 ZIP 不支持续传；秒传仅同安全域复制副本；无预览水印；GCM 单帧解密需缓冲，Range 解密需从文件头开始；仅支持单 KEK，丢失 KEK 将无法解密历史文件（无轮换/恢复机制）；病毒扫描默认关闭（未安装 clamd 时为 SKIPPED），clamd `StreamMaxLength` 限制大文件；DLP 仅文本/文档抽取（≤5MB，无 OCR、不扫压缩包内嵌套文件），种子规则可能误报（默认 WARN 放行）。
+- 已知限制：单服务模拟；大文件下载与批量 ZIP 受浏览器内存限制且 ZIP 不支持续传；秒传仅同安全域复制副本；在线预览仅 PDF/图片/文本（Office 不做转换、需下载查看），单文件上限 20MB（可配）、文本只显示前 200KB，水印为客户端叠加（可被开发者工具移除，非防篡改）；GCM 单帧解密需缓冲，Range 解密需从文件头开始；仅支持单 KEK，丢失 KEK 将无法解密历史文件（无轮换/恢复机制）；病毒扫描默认关闭（未安装 clamd 时为 SKIPPED），clamd `StreamMaxLength` 限制大文件；DLP 仅文本/文档抽取（≤5MB，无 OCR、不扫压缩包内嵌套文件），种子规则可能误报（默认 WARN 放行）。

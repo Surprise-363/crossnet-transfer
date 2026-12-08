@@ -72,6 +72,7 @@
 - FR-37 留存到期清理：任务有效期优先取显式 `expireDays`，否则按密级留存天数（0 表示永久）；到期后由定时任务 `retention-cleanup`（默认每日）删除已摆渡/已接收任务的接收区文件、清空 releasedPath 并置 `purgedAt`，写任务事件与审计；清理后下载返回 403「文件已按留存策略清理」，`permissions.canDownload` 同步为 false。
 - FR-38 文件静态加密与安全擦除（B1b）：新上传在 SHA-256/Tika 校验通过后以 AES-256-GCM 加密落盘（每文件随机 DEK，DEK 由 KEK 包裹后存库，KEK 仅环境变量 `app.crypto.kek`）；任务/批次详情展示加密状态，下载（含 Range 与批量 ZIP）由服务端透明解密，`fileSize`/SHA-256 仍按明文。到期清理对加密任务删除密文并销毁包裹后的 DEK/IV（crypto-erase）；历史明文任务在 `secureDelete` 密级下随机覆写后删除（legacy overwrite）。`app.crypto.enabled=false` 时新上传回退明文兼容路径。
 - FR-39 病毒扫描与 DLP 敏感内容检测（B2）：合片后、加密前对明文 payload 依次执行 ClamAV 病毒扫描与 DLP 规则匹配，结果写任务（`virusScanStatus/virusScanDetail/virusScannedAt`、`dlpStatus/dlpDetail/dlpScannedAt`）。病毒扫描默认关闭（`app.scan.clamav.enabled=false`），经 clamd TCP INSTREAM 扫描；命中处置 `app.scan.action=WARN`（默认告警放行）或 `BLOCK`（清理隔离区、回未上传、写 `VIRUS_BLOCKED` 事件与“病毒拦截”审计并返回 400）。DLP 默认开启（`app.dlp.enabled=true`），用 Tika 抽取文本（上限 `app.dlp.extract-limit-bytes`，默认 5MB；超时/不可抽取→SKIPPED）后逐条匹配启用规则；规则动作 `WARN` 放行并记录 HIT，`BLOCK` 清理并返回 400（`DLP_BLOCKED` + “DLP 拦截”）。只保存规则名/命中次数，任何环节不得保存、返回或记录匹配原文；批量子任务逐文件扫描，父批次不落库聚合。管理端提供 DLP 规则 CRUD 与正则在线测试（`/api/admin/dlp-rules`，admin:access），规则变更写审计。
+- FR-40 在线预览与动态水印（C）：发送人、接收人、审批员（含 admin:access）可在详情/接收箱打开“预览”，支持 PDF、PNG/JPEG/GIF/WebP/BMP 与纯文本（含其余 `text/*`，统一按纯文本渲染），不做 Office 转换。已摆渡任务读取接收区文件，未摆渡任务读取隔离区文件；加密文件由服务端解密后输出明文流，文件始终只在内存/响应流中出现，不落地临时明文。单文件上限 `app.preview.max-bytes`（默认 20MB，超限 413），文本只返回前 200KB 并注明截断。已按留存策略清理（`purgedAt` 非空）返回 403。预览不消耗下载次数，每次成功预览写“预览文件”审计（只含任务号/文件名/类型）。前端 `PreviewDialog` 以 blob 拉取并渲染（PDF 用浏览器内置查看器、图片 `<img>`、文本 `<pre>` 转义），覆盖层平铺“当前用户显示名 + 预览时间 + 禁止外传”水印（旋转 -25°、opacity≈0.12、pointer-events:none）。水印为客户端叠加，仅作追溯提醒，可被开发者工具移除。
 
 ## 5. 非功能需求
 
@@ -115,6 +116,7 @@
 - AC-30 留存清理：将已接收任务 `expireAt` 置为过去后执行 `retention-cleanup`，接收区文件被删除、`releasedPath` 清空、`purgedAt` 置位，任务事件含 `RETENTION_PURGED` 且审计含“留存清理”；该任务下载（含 download/start）返回 403 且详情 `permissions.canDownload=false`；未到期任务不受影响。
 - AC-31 加密存储与安全擦除：上传完成后任务详情 `encrypted=true`，隔离区/接收区文件为密文（不含明文特征字节），明文 payload 已删除；下载（旧接口、令牌 Range、批量 ZIP）内容 SHA-256 与原始明文一致，Range 前 1MB 与整文件一致；秒传任务复制密文且可解密下载；留存清理后 `encryptionIv/wrappedKey` 清空、文件删除、下载 403；`app.crypto.enabled=false` 时上传/下载走明文兼容路径，历史明文任务按 `secureDelete` 覆写并在审计标注 legacy overwrite；管理端配置目录含 `app.crypto.enabled`/`key-version` 但不含 KEK。
 - AC-32 病毒扫描与 DLP：未部署 ClamAV（默认关闭）时上传成功且 `virusScanStatus=SKIPPED`；含手机号的文本上传后 `dlpStatus=HIT`、`uploadStatus=COMPLETED`（默认 WARN），`dlpDetail` 含规则名但不含号码原文；命中 `action=BLOCK` 的 DLP 规则或（mock）ClamAV 返回 INFECTED 且 `app.scan.action=BLOCK` 时合片返回 400，隔离区与分片被清理、任务回 `NOT_STARTED`，写 `DLP_BLOCKED`/`VIRUS_BLOCKED` 事件与审计；INFECTED + WARN 允许完成并记录 INFECTED；DLP 正则测试接口返回匹配次数且不回显原文，非管理员访问 `/api/admin/dlp-rules` 返回 403。
+- AC-33 在线预览与动态水印：文本任务上传后发送人预览返回 200、`Content-Type` 为 `text/plain`、内容与上传一致（加密任务经服务端解密），响应头为 `inline` + `Cache-Control: no-store` + `X-Content-Type-Options: nosniff`；摆渡后接收人预览 200；无关用户 403；`purgedAt` 非空 403「文件已按留存策略清理」；不支持类型（Office/压缩包/二进制）415「暂不支持在线预览，请下载后查看」；超过 `app.preview.max-bytes` 413；`preview/meta` 的 `supported` 与类型/大小一致；审计含“预览文件”。前端预览弹窗渲染文本/图片/PDF 并平铺显示名 + 预览时间 + 禁止外传水印，关闭时释放 objectURL。
 
 ## 7. 范围外（当前版本）
 
@@ -122,8 +124,9 @@
 - 多级审批、会签、审批策略配置（多级顺序已支持，会签 ALL 暂按 ANY）。
 - 大文件下载/批量 ZIP 的浏览器内存限制（当前整体缓冲，暂不支持流式落盘或 ZIP 续传）。
 - 跨安全域的引用级秒传（当前仅同发送人/接收人/通道复制副本）。
-- 病毒扫描、内容敏感检测已接入（B2，默认告警放行、可配阻断）；仍不做图片/扫描件 OCR、压缩包内嵌套扫描与预览水印（真实类型识别不等于杀毒结论）。
-- 预览/在线查看。
+- 病毒扫描、内容敏感检测已接入（B2，默认告警放行、可配阻断）；仍不做图片/扫描件 OCR 与压缩包内嵌套扫描（真实类型识别不等于杀毒结论）。
+- Office 文档在线转换/编辑（预览仅支持 PDF/图片/文本；Office 请下载后查看）。
+- 预览水印的防篡改（水印为客户端 DOM 叠加，可被开发者工具移除；服务端审计仅记录预览行为）。
 - 对象存储、分布式部署、水平扩展。
 - 邮件/短信通知、单点登录。
 - AI 能力（按需求方决定暂不接入模型）。

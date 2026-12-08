@@ -2,7 +2,7 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { DocumentCopy, UploadFilled } from '@element-plus/icons-vue'
-import { taskApi, userApi } from '../api'
+import { taskApi, userApi, previewApi } from '../api'
 import {
   eventMeta,
   formatBytes,
@@ -14,6 +14,7 @@ import {
 import { useZones } from '../composables/useZones'
 import TaskStatusTag from './TaskStatusTag.vue'
 import DownloadDialog from './DownloadDialog.vue'
+import PreviewDialog from './PreviewDialog.vue'
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
@@ -31,6 +32,8 @@ const delegateApprovers = ref([])
 const delegateForm = reactive({ approverId: null, comment: '' })
 const delegating = ref(false)
 const downloadVisible = ref(false)
+const previewVisible = ref(false)
+const previewSupported = ref(false)
 
 const task = computed(() => detail.value?.task || null)
 const permissions = computed(() => detail.value?.permissions || {})
@@ -116,12 +119,29 @@ watch(
 async function load() {
   loading.value = true
   loadZones().catch(() => {})
+  previewSupported.value = false
   try {
     detail.value = await taskApi.detail(props.taskId)
+    await loadPreviewSupport()
   } catch {
     close()
   } finally {
     loading.value = false
+  }
+}
+
+/** 预览按钮显隐以 preview/meta 为准（MIME/大小/文件存在），已清理任务直接隐藏。 */
+async function loadPreviewSupport() {
+  const current = task.value
+  if (!current?.id || current.purgedAt || !current.detectedMimeType) {
+    previewSupported.value = false
+    return
+  }
+  try {
+    const meta = await previewApi.meta(current.id)
+    previewSupported.value = Boolean(meta?.supported)
+  } catch {
+    previewSupported.value = false
   }
 }
 
@@ -216,6 +236,10 @@ async function doReceive() {
 
 function doDownload() {
   downloadVisible.value = true
+}
+
+function doPreview() {
+  previewVisible.value = true
 }
 
 async function afterAction() {
@@ -495,6 +519,7 @@ async function submitDelegate() {
           <el-button v-if="permissions.canReject" type="danger" plain @click="doReject">驳回</el-button>
           <el-button v-if="permissions.canApprove" type="primary" @click="doApprove">审批通过</el-button>
           <el-button v-if="permissions.canReceive" type="success" @click="doReceive">确认接收</el-button>
+          <el-button v-if="previewSupported" @click="doPreview">预览</el-button>
           <el-button v-if="permissions.canDownload" @click="doDownload">下载文件</el-button>
         </div>
       </template>
@@ -503,6 +528,7 @@ async function submitDelegate() {
   </el-drawer>
 
   <DownloadDialog v-model="downloadVisible" :task="task" @finished="afterAction" />
+  <PreviewDialog v-model="previewVisible" :task="task" />
 
   <el-dialog v-model="delegateVisible" title="转交审批" width="460px" :close-on-click-modal="false">
     <el-form label-width="90px">
