@@ -31,6 +31,7 @@
 | T-020 | C 期：审批流引擎 + 定时任务 + 邮件自动重发 | done | 多级流程逐节点推进、任务启停/周期/日志、FAILED 退避重试；会签 ALL 暂按 ANY（见 T-104） |
 | T-101 | AI 原生开发流程改造（本任务） | done | AGENTS/spec/ADR/tasks/verify 脚本就绪 |
 | T-021 | IP 驱动区域 + 传输通道 | done | SysZone ipRanges/excludeRanges、IpUtil/ClientIpResolver（可信代理 XFF）、/api/channels、创建源区域取自 IP、下载 IP 属目标区域校验；IpUtilTest + ChannelIpIntegrationTest + 既有集成/E2E 更新（per-user XFF、srcZoneCode/dstZoneCode） |
+| T-022 | A 期传输体验包：断点续传下载 + 批量父子任务 + ZIP 打包 + 同安全域秒传 | done | `POST /tasks/{id}/download/start` + Range `download/content`（206、令牌、计数只在 start）；`/api/batches` 父子任务全流程与 ZIP（中文名去重）；秒传 dedup。验证：`DownloadResumeIntegrationTest`、`BatchFlowIntegrationTest`、`downloader.test.js`、`BatchesView.test.js`；`mvn test` 70、`npm test` 32、`node scripts/e2e-test.mjs` 67 全绿 |
 
 ## 后续候选（todo）
 
@@ -39,7 +40,7 @@
 | T-102 | 真实双节点中继与摆渡投递 | todo | P1 | 源/目标两实例通过中继完成一次传输；协议兼容现有任务模型 |
 | T-103 | 文件/分片生命周期 GC | todo | P1 | 定时清理超期隔离区、孤儿分片、已取消任务；指标可查 |
 | T-104 | 会签(ALL)与条件路由 | todo | P2 | 多级顺序审批已完成(T-020)；剩真正会签(需节点多人明细)与按密级/大小条件路由 |
-| T-105 | 秒传与内容指纹去重 | todo | P2 | 相同 SHA-256 文件命中已摆渡副本时跳过上传且审计可追溯 |
+| T-105 | 秒传与内容指纹去重 | done | P2 | 同发送人/接收人/通道 + 相同 SHA-256 且已摆渡时跳过上传（T-022）；跨用户/跨区域不启用 |
 | T-106 | 病毒扫描/敏感内容检测钩子 | todo | P2 | 审批前可插拔扫描；失败阻断并通过审计告警 |
 | T-107 | 对象存储适配（S3/MinIO） | todo | P2 | StorageService 抽象出 SPI；本地实现保持默认 |
 | T-108 | 可观测性（指标/健康检查） | todo | P2 | `/actuator/health`、上传速率/失败率指标 |
@@ -50,6 +51,6 @@
 
 ## 当前状态摘要
 
-- 产品功能：v1.0 基线可用并已端到端验证。
+- 产品功能：v1.0 基线可用并已端到端验证；A 期“传输体验包”（断点续传下载、批量父子任务、ZIP 打包、同安全域秒传）已交付。
 - 工程形态：AI 可维护；规格、决策、任务、可执行验收齐备。
-- 已知限制：单服务模拟；无通知、无扫描、无多级审批（见 docs/spec/product.md 范围外）。
+- 已知限制：单服务模拟；大文件下载与批量 ZIP 受浏览器内存限制且 ZIP 不支持续传；秒传仅同安全域复制副本；无病毒扫描/DLP（见 docs/spec/product.md 范围外）。

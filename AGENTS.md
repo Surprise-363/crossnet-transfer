@@ -68,20 +68,20 @@ backend/                 Spring Boot 后端
   src/main/java/com/crossnet/transfer/
     common/              ApiResponse、异常、全局处理
     config/              SecurityConfig、DataSeeder
-    controller/          auth/tasks/upload/users/audit
+    controller/          auth/tasks/upload/batches/users/audit
     dto/                 请求/响应 record
     entity/              JPA 实体与枚举
     repository/          Spring Data JPA
     security/            JWT、CustomUserDetails、CurrentUser、IpUtil（CIDR）、ClientIpResolver（可信代理/XFF）
-    service/             Task/Upload/Storage/User/Audit/FileTypeGuard/DownloadPolicy/Stats/Notification/ApprovalTimeout/Mail/TaskEvent
+    service/             Task/Upload/Batch/Storage/User/Audit/FileTypeGuard/DownloadPolicy/Stats/Notification/ApprovalTimeout/Mail/TaskEvent
   src/test/java/         后端单元测试 + MockMvc 集成测试（H2）
   src/test/resources/    application-test.yml（H2 MySQL 模式）
 frontend/                Vue 3 前端
   src/api/               axios 封装与 API 集合
-  src/components/        UploadDialog、TaskDetailDrawer、TaskStatusTag
+  src/components/        UploadDialog、TaskDetailDrawer、TaskStatusTag、DownloadDialog
   src/composables/       useWideScreen
-  src/views/             登录、工作台、传输、审批工作台、接收箱、统计看板、用户、邮件、审计
-  src/utils/             格式化、Chunker（断点续传）
+  src/views/             登录、工作台、传输、批量传输、审批工作台、接收箱、统计看板、用户、邮件、审计
+  src/utils/             格式化、Chunker（断点续传上传）、downloader（Range 下载/断点记录）
 scripts/                 e2e 验收、构建验证、数据清理 SQL
 sql/init.sql             建库脚本（表由 JPA 自动创建）
 storage/                 quarantine（隔离区）/ released（接收区），勿提交
@@ -110,6 +110,9 @@ docs/                    spec / decisions / tasks
 17. 后台任务统一走 `JobScheduler` + `JobHandler` 注册表，禁止新增分散的业务 `@Scheduled`；运行时配置统一经 `ConfigService`。
 18. 客户端 IP 统一经 `ClientIpResolver`：仅当 `remoteAddr` 命中可信代理（`app.security.trusted-proxies`，经 ConfigService 可覆盖）才采信 `X-Forwarded-For` 第一个值，否则用 `remoteAddr`；禁止在业务里直接读 XFF 绕过该判定（防伪造）。
 19. 登录不限制 IP 段；区域归属/通道/下载校验统一用 `ZoneService.resolveZonesByIp`（enabled 且 ip∈ipRanges 且 ∉excludeRanges，可返回多个重叠区域）。`GET /api/channels` 与创建/下载判定必须共用同一解析逻辑。
+20. 批量传输：`TransferBatch` 仅存批次元数据，批次状态一律由子任务聚合派生（不落库）；提交/审批/接收必须逐个子任务调用既有状态机（`TaskService.submit/approve/receive`），多级流程每次只推进一个节点；`GET /api/batches/{id}/download` 必须逐子任务执行 `DownloadPolicy` + 目标区域 IP 校验后才打包。
+21. 秒传仅限同一 sender/receiver/sender_zone/receiver_zone 且 `file_sha256` 相同、源任务 `status∈{TRANSFERRED,RECEIVED}` 且 released 文件存在；禁止跨用户/跨区域命中（防内容探测）；复制失败必须回退正常上传且不影响批次创建。
+22. 下载计数只在 `POST /tasks/{id}/download/start` 时 +1（旧 `GET /download` 保持兼容也 +1）；`GET /download/content` 的 Range 分段请求不得重复计数；下载令牌绑定 taskId+userId、10 分钟有效、不可当作登录令牌。
 
 ## 6. 编码规范
 
@@ -133,6 +136,9 @@ docs/                    spec / decisions / tasks
 - 邮件通知默认关闭；只在 `app.notify.enabled=true` 且用户有 email 时发送，发送异常不得影响业务事务。
 - 超时扫描依赖 `approvalDueAt`；提交/转审必须重置截止时间与 `lastReminderAt`，否则会重复提醒或永不提醒。
 - 转审后原审批人必须被拒绝（管理员除外）；修改权限逻辑时同步更新 `permissions.canApprove/canReject` 与 `requireReviewer`。
+- 流式响应（`StreamingResponseBody`：Range 下载、批量 ZIP）会以 ASYNC 派发再次经过过滤器链，`JwtAuthFilter.shouldNotFilterAsyncDispatch()` 必须为 false，否则异步线程没有 SecurityContext 导致 403。
+- 批量 ZIP 在服务端一次 `prepareZip` 事务内完成校验与计数，浏览器端整体缓冲（不支持 Range 与续传）；大文件批量下载受前端内存限制。
+- 前端断点续传下载只在同一页面会话内保留分块与哈希状态；刷新页面后 localStorage 仅用于提示，实际会从头下载。
 
 ## 8. 变更协议（AI 开发流程）
 

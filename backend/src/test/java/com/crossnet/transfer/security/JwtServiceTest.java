@@ -1,5 +1,6 @@
 package com.crossnet.transfer.security;
 
+import com.crossnet.transfer.common.ApiException;
 import com.crossnet.transfer.entity.SysRole;
 import com.crossnet.transfer.entity.User;
 import org.junit.jupiter.api.BeforeEach;
@@ -52,5 +53,25 @@ class JwtServiceTest {
     @Test
     void garbageTokenIsRejected() {
         assertFalse(jwtService.isValid("not-a-jwt"));
+    }
+
+    @Test
+    void downloadTokenBindsTaskAndUserAndRejectsAuthToken() {
+        String token = jwtService.generateDownloadToken(42L, 9L);
+        JwtService.DownloadToken parsed = jwtService.parseDownloadToken(token);
+        assertEquals(42L, parsed.taskId());
+        assertEquals(9L, parsed.userId());
+
+        User user = new User();
+        user.setId(9L);
+        user.setUsername("bob");
+        String authToken = jwtService.generateToken(user);
+        ApiException ex = org.junit.jupiter.api.Assertions.assertThrows(ApiException.class,
+                () -> jwtService.parseDownloadToken(authToken));
+        assertEquals(403, ex.getStatus().value());
+
+        String tampered = token.substring(0, token.length() - 2) + "xx";
+        org.junit.jupiter.api.Assertions.assertThrows(ApiException.class,
+                () -> jwtService.parseDownloadToken(tampered));
     }
 }

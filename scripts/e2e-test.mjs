@@ -5,6 +5,7 @@
  * 清理：scripts/cleanup-e2e.sql（会在库中留下 E2E 前缀任务与审计）
  */
 import crypto from 'node:crypto'
+import zlib from 'node:zlib'
 
 const BASE = process.env.API_BASE || 'http://127.0.0.1:8080/api'
 let passed = 0
@@ -83,6 +84,53 @@ async function fullUpload(taskId, token, buffer, chunkSize, { stopAfter } = {}) 
     await uploadChunk(taskId, token, buffer, i, chunkSize)
   }
   return total
+}
+
+/** 原始请求（二进制 / 自定义头），用于 Range 下载与 ZIP 下载。 */
+async function rawFetch(path, { token, ip, headers = {} } = {}) {
+  const requestHeaders = { ...headers }
+  if (token) {
+    requestHeaders.Authorization = `Bearer ${token}`
+    const clientIp = ip || tokenIp.get(token)
+    if (clientIp) requestHeaders['X-Forwarded-For'] = clientIp
+  }
+  return fetch(`${BASE}${path}`, { headers: requestHeaders })
+}
+
+/**
+ * 最小 ZIP 解析（兼容 deflate/store）：返回 { 文件名: Buffer }。
+ * 仅用于验收断言，避免引入第三方依赖。
+ */
+function unzip(buffer) {
+  const eocdSignature = 0x06054b50
+  let eocd = -1
+  for (let i = buffer.length - 22; i >= Math.max(0, buffer.length - 65557); i--) {
+    if (buffer.readUInt32LE(i) === eocdSignature) {
+      eocd = i
+      break
+    }
+  }
+  if (eocd < 0) throw new Error('ZIP 缺少中央目录结尾记录')
+  const entryCount = buffer.readUInt16LE(eocd + 10)
+  let offset = buffer.readUInt32LE(eocd + 16)
+  const files = {}
+  for (let i = 0; i < entryCount; i++) {
+    if (buffer.readUInt32LE(offset) !== 0x02014b50) throw new Error('ZIP 中央目录损坏')
+    const method = buffer.readUInt16LE(offset + 10)
+    const compressedSize = buffer.readUInt32LE(offset + 20)
+    const nameLength = buffer.readUInt16LE(offset + 28)
+    const extraLength = buffer.readUInt16LE(offset + 30)
+    const commentLength = buffer.readUInt16LE(offset + 32)
+    const localOffset = buffer.readUInt32LE(offset + 42)
+    const name = buffer.subarray(offset + 46, offset + 46 + nameLength).toString('utf8')
+    const localNameLength = buffer.readUInt16LE(localOffset + 26)
+    const localExtraLength = buffer.readUInt16LE(localOffset + 28)
+    const dataStart = localOffset + 30 + localNameLength + localExtraLength
+    const raw = buffer.subarray(dataStart, dataStart + compressedSize)
+    files[name] = method === 0 ? Buffer.from(raw) : zlib.inflateRawSync(raw)
+    offset += 46 + nameLength + extraLength + commentLength
+  }
+  return files
 }
 
 try {
@@ -289,6 +337,163 @@ try {
   await api(`/tasks/${task2.id}/receive`, { method: 'POST', token: bob.token })
   const task2Final = await api(`/tasks/${task2.id}`, { token: bob.token })
   check('驳回重提后可完成全流程', task2Final.task.status === 'RECEIVED' && task2Final.approvals.length === 2)
+
+  // 5.1 断点续传 Range 下载（start 计数 + 令牌 + 206 分段）
+  const rangeBuffer = crypto.randomBytes(3 * 1024 * 1024 + 17)
+  const rangeSha = sha256(rangeBuffer)
+  const rangeChunkSize = 1024 * 1024
+  const rangeTask = await api('/tasks', {
+    method: 'POST',
+    token: alice.token,
+    body: {
+      title: 'E2E Range 下载测试',
+      receiverId: bobOption.id,
+      srcZoneCode: 'INNER',
+      dstZoneCode: 'OUTER',
+      fileName: 'e2e-range.bin',
+      fileSize: rangeBuffer.length,
+      fileSha256: rangeSha,
+      chunkSize: rangeChunkSize,
+      maxDownloads: 0
+    }
+  })
+  await fullUpload(rangeTask.id, alice.token, rangeBuffer, rangeChunkSize)
+  await api(`/tasks/${rangeTask.id}/upload/complete`, { method: 'POST', token: alice.token })
+  await api(`/tasks/${rangeTask.id}/submit`, { method: 'POST', token: alice.token })
+  await api(`/tasks/${rangeTask.id}/approve`, { method: 'POST', token: approver.token, body: { comment: '同意' } })
+
+  const started = await api(`/tasks/${rangeTask.id}/download/start`, { method: 'POST', token: bob.token })
+  check('下载起始返回令牌与文件元数据',
+    Boolean(started.downloadToken) && started.fileSize === rangeBuffer.length && started.fileSha256 === rangeSha,
+    JSON.stringify(started))
+
+  const rangedRes = await rawFetch(
+    `/tasks/${rangeTask.id}/download/content?token=${encodeURIComponent(started.downloadToken)}`,
+    { token: bob.token, headers: { Range: 'bytes=0-1048575' } }
+  )
+  const rangedBuf = Buffer.from(await rangedRes.arrayBuffer())
+  check('Range 下载返回 206 与 Content-Range',
+    rangedRes.status === 206
+    && rangedRes.headers.get('content-range') === `bytes 0-1048575/${rangeBuffer.length}`
+    && rangedRes.headers.get('accept-ranges') === 'bytes'
+    && rangedBuf.length === 1048576,
+  `status=${rangedRes.status}, range=${rangedRes.headers.get('content-range')}, len=${rangedBuf.length}`)
+  check('Range 前 1MB 内容 SHA 一致',
+    sha256(rangedBuf) === sha256(rangeBuffer.subarray(0, 1024 * 1024)))
+
+  const fullRes = await rawFetch(
+    `/tasks/${rangeTask.id}/download/content?token=${encodeURIComponent(started.downloadToken)}`,
+    { token: bob.token }
+  )
+  const fullBuf = Buffer.from(await fullRes.arrayBuffer())
+  check('无 Range 返回 200 整文件且 SHA 一致',
+    fullRes.status === 200 && fullBuf.length === rangeBuffer.length && sha256(fullBuf) === rangeSha)
+  const rangeDetail = await api(`/tasks/${rangeTask.id}`, { token: bob.token })
+  check('Range 分段下载只在 start 计数一次', rangeDetail.task.downloadCount === 1,
+    `downloadCount=${rangeDetail.task.downloadCount}`)
+
+  const badTokenRes = await rawFetch(
+    `/tasks/${rangeTask.id}/download/content?token=${encodeURIComponent(started.downloadToken)}x`,
+    { token: bob.token }
+  )
+  check('下载令牌校验失败返回 403', badTokenRes.status === 403)
+
+  // 5.2 批量父任务 + 子任务 + ZIP 打包下载
+  const batchFileA = crypto.randomBytes(1_500_000)
+  const batchFileB = crypto.randomBytes(1_000_000)
+  const batchShaA = sha256(batchFileA)
+  const batchShaB = sha256(batchFileB)
+  const batchNameA = '批量-A-中文.bin'
+  const batchNameB = '批量-B-中文.bin'
+  const batch = await api('/batches', {
+    method: 'POST',
+    token: alice.token,
+    body: {
+      title: 'E2E 批量传输测试',
+      remark: '批量 ZIP 验收',
+      receiverId: bobOption.id,
+      srcZoneCode: 'INNER',
+      dstZoneCode: 'OUTER',
+      files: [
+        { fileName: batchNameA, fileSize: batchFileA.length, fileSha256: batchShaA, chunkSize: rangeChunkSize },
+        { fileName: batchNameB, fileSize: batchFileB.length, fileSha256: batchShaB, chunkSize: rangeChunkSize }
+      ]
+    }
+  })
+  check('批量创建返回父任务与 2 个子任务',
+    batch.totalFiles === 2 && batch.children.length === 2 && batch.status === 'DRAFT')
+  const batchChildA = batch.children[0]
+  const batchChildB = batch.children[1]
+
+  for (const [child, buffer] of [[batchChildA, batchFileA], [batchChildB, batchFileB]]) {
+    await api(`/tasks/${child.id}/upload/init`, { method: 'POST', token: alice.token })
+    await fullUpload(child.id, alice.token, buffer, rangeChunkSize)
+    await api(`/tasks/${child.id}/upload/complete`, { method: 'POST', token: alice.token })
+  }
+  const batchUploaded = await api(`/batches/${batch.id}`, { token: alice.token })
+  check('批量上传完成后可提交审批',
+    batchUploaded.completedUploads === 2 && batchUploaded.permissions.canSubmit === true,
+    JSON.stringify(batchUploaded.permissions))
+
+  await api(`/batches/${batch.id}/submit`, { method: 'POST', token: alice.token })
+  const batchSubmitted = await api(`/batches/${batch.id}`, { token: alice.token })
+  check('批量提交后聚合状态为待审批', batchSubmitted.status === 'PENDING_APPROVAL')
+
+  await api(`/batches/${batch.id}/approve`, { method: 'POST', token: approver.token, body: { comment: '批量同意' } })
+  const batchApproved = await api(`/batches/${batch.id}`, { token: bob.token })
+  check('批量审批后子任务全部摆渡', batchApproved.status === 'TRANSFERRED'
+    && batchApproved.children.every((child) => child.status === 'TRANSFERRED'))
+
+  await api(`/batches/${batch.id}/receive`, { method: 'POST', token: bob.token })
+  const batchReceived = await api(`/batches/${batch.id}`, { token: bob.token })
+  check('批量接收后聚合状态为已接收', batchReceived.status === 'RECEIVED')
+
+  const carolZipRes = await rawFetch(`/batches/${batch.id}/download`, { token: carol.token })
+  check('非接收人批量下载返回 403', carolZipRes.status === 403)
+
+  const zipRes = await rawFetch(`/batches/${batch.id}/download`, { token: bob.token })
+  const zipBuffer = Buffer.from(await zipRes.arrayBuffer())
+  check('批量 ZIP 下载返回 200 且类型为 zip',
+    zipRes.status === 200 && (zipRes.headers.get('content-type') || '').includes('zip'),
+    `status=${zipRes.status}, type=${zipRes.headers.get('content-type')}`)
+  const zipFiles = unzip(zipBuffer)
+  check('ZIP 含 2 个中文文件名条目',
+    Object.keys(zipFiles).length === 2 && zipFiles[batchNameA] && zipFiles[batchNameB],
+    Object.keys(zipFiles).join(','))
+  check('ZIP 内文件内容 SHA 一致',
+    sha256(zipFiles[batchNameA]) === batchShaA && sha256(zipFiles[batchNameB]) === batchShaB)
+  const batchAfterZip = await api(`/batches/${batch.id}`, { token: bob.token })
+  check('批量下载对每个子任务计数 +1',
+    batchAfterZip.children.every((child) => child.downloadCount === 1))
+
+  // 5.3 同安全域秒传：同哈希第二批直接 COMPLETED、无分片，摆渡后内容一致
+  const dedupBatch = await api('/batches', {
+    method: 'POST',
+    token: alice.token,
+    body: {
+      title: 'E2E 秒传测试',
+      receiverId: bobOption.id,
+      srcZoneCode: 'INNER',
+      dstZoneCode: 'OUTER',
+      files: [
+        { fileName: '批量-A-副本.bin', fileSize: batchFileA.length, fileSha256: batchShaA, chunkSize: rangeChunkSize }
+      ]
+    }
+  })
+  const dedupChild = dedupBatch.children[0]
+  check('秒传子任务跳过上传直接完成',
+    dedupChild.uploadStatus === 'COMPLETED' && dedupChild.dedup === true
+    && dedupChild.dedupSourceTaskId === batchChildA.id,
+  JSON.stringify({ uploadStatus: dedupChild.uploadStatus, dedup: dedupChild.dedup, source: dedupChild.dedupSourceTaskId }))
+  const dedupStatus = await api(`/tasks/${dedupChild.id}/upload/status`, { token: alice.token })
+  check('秒传任务没有分片记录', dedupStatus.uploadedChunkCount === 0)
+
+  await api(`/batches/${dedupBatch.id}/submit`, { method: 'POST', token: alice.token })
+  await api(`/batches/${dedupBatch.id}/approve`, { method: 'POST', token: approver.token, body: { comment: '秒传同意' } })
+  const dedupZipRes = await rawFetch(`/batches/${dedupBatch.id}/download`, { token: bob.token })
+  const dedupZipFiles = unzip(Buffer.from(await dedupZipRes.arrayBuffer()))
+  check('秒传任务摆渡后下载内容 SHA 一致',
+    dedupZipFiles['批量-A-副本.bin'] && sha256(dedupZipFiles['批量-A-副本.bin']) === batchShaA)
 
   // 6. 审计与统计
   const audits = await api('/audit-logs?keyword=&page=1&size=100', { token: admin.token })

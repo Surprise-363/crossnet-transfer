@@ -27,6 +27,9 @@ WHERE t.title LIKE 'E2E %';
 
 DELETE FROM transfer_task WHERE title LIKE 'E2E %';
 
+-- 批量父任务：子任务删除后再删批次（transfer_task.batch_id 外键）
+DELETE FROM transfer_batch WHERE title LIKE 'E2E %';
+
 DELETE FROM audit_log WHERE detail LIKE '%E2E %' OR detail LIKE '%e2e-%';
 
 COMMIT;

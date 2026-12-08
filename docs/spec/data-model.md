@@ -9,6 +9,7 @@ erDiagram
   TRANSFER_TASK ||--o{ APPROVAL_RECORD : "审批历史"
   TRANSFER_TASK ||--o{ CHUNK_RECORD : "分片"
   TRANSFER_TASK }o--|| SYS_USER : reviewer
+  TRANSFER_BATCH |o--o{ TRANSFER_TASK : "批量子任务（batch_id 可空）"
 
   SYS_USER {
     bigint id PK
@@ -51,6 +52,19 @@ erDiagram
     datetime reviewed_at
     datetime transferred_at
     datetime received_at
+    bigint batch_id FK "可空，批量子任务"
+    bigint dedup_source_task_id "可空，秒传来源"
+  }
+  TRANSFER_BATCH {
+    bigint id PK
+    varchar batch_no UK
+    varchar title
+    varchar remark
+    bigint sender_id FK
+    bigint receiver_id FK
+    varchar sender_zone
+    varchar receiver_zone
+    datetime created_at
   }
   CHUNK_RECORD {
     bigint id PK
@@ -115,6 +129,8 @@ erDiagram
 - `transfer_task.flow_code` 可空；`sender_zone` 为创建时登录 IP 解析出的源区域 code 快照（不再取发送者账号 zone），`receiver_zone` 为目标区域 code 快照（须等于接收人账号 zone）。
 - `sys_job(code UK, interval_ms, enabled, last_run_at, last_status)` + `sys_job_log(job_code, status, trigger_type, ...)`。
 - `mail_record.retry_count / next_retry_at`：自动重发退避。
+- `transfer_batch(batch_no UK, title, remark, sender_id, receiver_id, sender_zone, receiver_zone, created_at)`：批量父任务，状态派生不落库；`transfer_task.batch_id` 可空弱关联（无级联删除）。
+- `transfer_task.dedup_source_task_id`：秒传来源任务（可空）；秒传时复制 released 文件到新任务隔离区并置 `upload_status=COMPLETED`。
 - 枚举 Role/NetworkZone 已删除，鉴权改权限点（PermissionCodes）。
 
 - `chunk_record` 唯一键 `(task_id, chunk_index)`。
@@ -168,10 +184,15 @@ stateDiagram-v2
 12. 提交与转审都会重置 `approval_due_at` 并清空 `last_reminder_at`；同一提醒间隔内不重复提醒。
 13. 每次转审追加 `approval_record(action=DELEGATE)`；最终决策仍追加 APPROVE/REJECT。
 14. 邮件发送记录只记录实际尝试（启用且有收件人）；模板停用记为 SKIPPED，SMTP 失败记为 FAILED。
+15. 批次状态不落库：`TransferBatch` 只有元数据，状态由子任务聚合派生——全员 RECEIVED→RECEIVED；全员 TRANSFERRED/RECEIVED→TRANSFERRED；存在 PENDING_APPROVAL→PENDING_APPROVAL；存在 REJECTED→REJECTED；存在 CANCELLED→CANCELLED；其余 DRAFT。
+16. `transfer_task.batch_id` 可空，父子不级联删除；批次内子任务状态独立流转，批量操作逐个推进。
+17. 秒传：`dedup_source_task_id` 非空时表示复用已摆渡文件（`upload_status=COMPLETED`、隔离区 payload 已复制），仅当同 sender/receiver/区域 + 相同 SHA-256 且源任务已摆渡时成立。
+18. 下载计数：`POST /tasks/{id}/download/start` 与旧 `GET /download` 各 +1；Range `download/content` 不计数。
 
 ## 5. 索引与容量
 
 - `transfer_task(task_no)` 唯一；常用查询：sender/receiver + created_at、status。
+- `transfer_batch(batch_no)` 唯一；`transfer_task(batch_id)` 用于批次子任务聚合。
 - `chunk_record(task_id, chunk_index)` 唯一。
 - `total_chunks` 上限 20000；5MB 分片约支持 100GB 单文件。
 - 单次 HTTP 上传限制 64MB；分片上限 32MB。

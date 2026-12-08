@@ -88,6 +88,8 @@ export const EVENT_META = {
   RECEIVED: { label: '接收确认', type: 'success' },
   CANCELLED: { label: '取消任务', type: 'info' },
   TYPE_BLOCKED: { label: '类型拦截', type: 'danger' },
+  DEDUP: { label: '秒传（同安全域去重）', type: 'success' },
+  DOWNLOAD_STARTED: { label: '开始下载', type: 'primary' },
   REMINDER: { label: '超时提醒', type: 'warning' }
 }
 

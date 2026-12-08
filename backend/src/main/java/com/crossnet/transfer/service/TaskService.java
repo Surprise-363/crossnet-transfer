@@ -4,7 +4,9 @@ import com.crossnet.transfer.common.ApiException;
 import com.crossnet.transfer.common.PageResult;
 import com.crossnet.transfer.dto.ApprovalCountsDto;
 import com.crossnet.transfer.dto.ApprovalItemDto;
+import com.crossnet.transfer.dto.BatchCreateRequest;
 import com.crossnet.transfer.dto.DownloadFileDto;
+import com.crossnet.transfer.dto.DownloadStartResponse;
 import com.crossnet.transfer.dto.PermissionsDto;
 import com.crossnet.transfer.dto.StatsDto;
 import com.crossnet.transfer.dto.TaskCreateRequest;
@@ -18,6 +20,7 @@ import com.crossnet.transfer.entity.SysZone;
 import com.crossnet.transfer.entity.TaskFlowInstance;
 import com.crossnet.transfer.entity.TaskFlowNodeInstance;
 import com.crossnet.transfer.entity.TaskStatus;
+import com.crossnet.transfer.entity.TransferBatch;
 import com.crossnet.transfer.entity.TransferTask;
 import com.crossnet.transfer.entity.UploadStatus;
 import com.crossnet.transfer.entity.User;
@@ -32,6 +35,7 @@ import com.crossnet.transfer.repository.UserRepository;
 import com.crossnet.transfer.security.CustomUserDetails;
 import com.crossnet.transfer.security.CurrentUser;
 import com.crossnet.transfer.security.ClientIpResolver;
+import com.crossnet.transfer.security.JwtService;
 import com.crossnet.transfer.security.PermissionCodes;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -77,6 +81,7 @@ public class TaskService {
     private final TaskFlowNodeInstanceRepository flowNodeInstanceRepository;
     private final ZoneService zoneService;
     private final ClientIpResolver clientIpResolver;
+    private final JwtService jwtService;
 
     @Value("${app.upload.default-chunk-size:5242880}")
     private int defaultChunkSize;
@@ -112,7 +117,8 @@ public class TaskService {
                        TaskFlowInstanceRepository flowInstanceRepository,
                        TaskFlowNodeInstanceRepository flowNodeInstanceRepository,
                        ZoneService zoneService,
-                       ClientIpResolver clientIpResolver) {
+                       ClientIpResolver clientIpResolver,
+                       JwtService jwtService) {
         this.taskRepository = taskRepository;
         this.chunkRecordRepository = chunkRecordRepository;
         this.approvalRecordRepository = approvalRecordRepository;
@@ -131,6 +137,7 @@ public class TaskService {
         this.flowNodeInstanceRepository = flowNodeInstanceRepository;
         this.zoneService = zoneService;
         this.clientIpResolver = clientIpResolver;
+        this.jwtService = jwtService;
     }
 
     @Autowired
@@ -154,26 +161,61 @@ public class TaskService {
         return configService != null ? configService.getInt(ConfigService.APPROVAL_TIMEOUT_HOURS) : approvalTimeoutHours;
     }
 
+    /**
+     * 通道上下文：源区域来自当前登录 IP 解析，目标区域来自接收人账号区域（或显式指定，须等于接收人区域）。
+     */
+    public record ChannelContext(SysZone src, SysZone dst) {
+    }
+
     @Transactional
     public TaskDto create(TaskCreateRequest request) {
         CustomUserDetails current = CurrentUser.get();
         User sender = userService.require(current.getId());
         User receiver = userService.require(request.receiverId());
+        assertReceiverUsable(sender, receiver);
+        ChannelContext channel = resolveChannel(receiver, request.srcZoneCode(), request.dstZoneCode());
+        TransferTask task = persistTask(sender, receiver, channel, request.title().trim(), request.remark(),
+                request.fileName(), request.fileSize(), request.fileSha256(), request.chunkSize(),
+                request.expireDays(), request.maxDownloads(), request.flowCode(), null);
+        return toDto(task, 0);
+    }
+
+    /**
+     * 批量子任务创建：复用单任务的通道、扩展名、分片校验；创建后尝试同安全域秒传（失败回退正常上传）。
+     */
+    @Transactional
+    public TransferTask createSubTask(TransferBatch batch, User sender, User receiver, ChannelContext channel,
+                                      String title, String remark,
+                                      BatchCreateRequest.BatchFileRequest file,
+                                      Integer expireDays, Integer maxDownloads) {
+        TransferTask task = persistTask(sender, receiver, channel, title, remark, file.fileName(),
+                file.fileSize(), file.fileSha256(), file.chunkSize(), expireDays, maxDownloads, null, batch);
+        tryDedup(task, sender, receiver);
+        return task;
+    }
+
+    private void assertReceiverUsable(User sender, User receiver) {
         if (sender.getId().equals(receiver.getId())) {
             throw ApiException.badRequest("不能给自己发送文件");
         }
         if (!receiver.isEnabled()) {
             throw ApiException.badRequest("接收人账号已停用");
         }
-        // 通道判定：源区域由当前登录 IP 解析（不再用发送者账号 zone），目标区域须与接收人账号 zone 一致。
+    }
+
+    /**
+     * 通道判定：源区域由当前登录 IP 解析（不用发送者账号 zone），目标区域须与接收人账号 zone 一致。
+     */
+    @Transactional(readOnly = true)
+    public ChannelContext resolveChannel(User receiver, String srcZoneCode, String dstZoneCode) {
         String clientIp = clientIpResolver.resolveCurrent();
         List<SysZone> resolvedZones = zoneService.resolveZonesByIp(clientIp);
         if (resolvedZones.isEmpty()) {
             throw ApiException.badRequest("当前 IP 不在任何配置区域，无法发起传输");
         }
         SysZone srcZone;
-        if (request.srcZoneCode() != null && !request.srcZoneCode().isBlank()) {
-            String srcCode = request.srcZoneCode().trim();
+        if (srcZoneCode != null && !srcZoneCode.isBlank()) {
+            String srcCode = srcZoneCode.trim();
             srcZone = resolvedZones.stream()
                     .filter(zone -> zone.getCode().equals(srcCode))
                     .findFirst()
@@ -183,8 +225,8 @@ public class TaskService {
         } else {
             throw ApiException.badRequest("请选择传输通道");
         }
-        String dstCode = request.dstZoneCode() != null && !request.dstZoneCode().isBlank()
-                ? request.dstZoneCode().trim()
+        String dstCode = dstZoneCode != null && !dstZoneCode.isBlank()
+                ? dstZoneCode.trim()
                 : (receiver.getZone() == null ? null : receiver.getZone().getCode());
         if (dstCode == null) {
             throw ApiException.badRequest("接收方未配置网络区域");
@@ -196,56 +238,108 @@ public class TaskService {
         if (receiver.getZone() == null || !receiver.getZone().getCode().equals(dstZone.getCode())) {
             throw ApiException.badRequest("接收人必须属于目标区域：" + dstZone.getName());
         }
-        String senderZoneCode = srcZone.getCode();
-        String receiverZoneCode = dstZone.getCode();
+        return new ChannelContext(srcZone, dstZone);
+    }
+
+    /**
+     * 创建并持久化任务（单任务与批量子任务共用），含扩展名拦截、分片参数校验、审计与 CREATED 事件。
+     */
+    private TransferTask persistTask(User sender, User receiver, ChannelContext channel,
+                                     String title, String remark, String rawFileName,
+                                     long fileSize, String fileSha256, Integer requestedChunkSize,
+                                     Integer expireDays, Integer maxDownloads, String flowCode,
+                                     TransferBatch batch) {
+        String senderZoneCode = channel.src().getCode();
+        String receiverZoneCode = channel.dst().getCode();
         try {
-            fileTypeGuard.assertExtensionAllowed(request.fileName());
+            fileTypeGuard.assertExtensionAllowed(rawFileName);
         } catch (ApiException ex) {
-            auditService.record("文件类型拦截", "TASK", null, request.fileName() + " " + ex.getMessage());
+            auditService.record("文件类型拦截", "TASK", null, rawFileName + " " + ex.getMessage());
             throw ex;
         }
-        int chunkSize = request.chunkSize() == null ? defaultChunkSize() : request.chunkSize();
+        int chunkSize = requestedChunkSize == null ? defaultChunkSize() : requestedChunkSize;
         if (chunkSize < MIN_CHUNK_SIZE || chunkSize > maxChunkSize) {
             throw ApiException.badRequest("分片大小需在 1MB 到 " + (maxChunkSize / 1024 / 1024) + "MB 之间");
         }
-        long totalChunks = (request.fileSize() + chunkSize - 1) / chunkSize;
+        long totalChunks = (fileSize + chunkSize - 1) / chunkSize;
         if (totalChunks > MAX_TOTAL_CHUNKS) {
             throw ApiException.badRequest("文件过大，请增大分片大小");
         }
 
         TransferTask task = new TransferTask();
         task.setTaskNo(generateTaskNo());
-        task.setTitle(request.title().trim());
-        task.setRemark(request.remark());
+        task.setTitle(title);
+        task.setRemark(remark);
         task.setSender(sender);
         task.setReceiver(receiver);
         task.setSenderZone(senderZoneCode);
         task.setReceiverZone(receiverZoneCode);
         task.setStatus(TaskStatus.DRAFT);
-        task.setFileName(storageService.safeFileName(request.fileName()));
-        task.setFileSize(request.fileSize());
-        task.setFileSha256(request.fileSha256().toLowerCase());
+        task.setFileName(storageService.safeFileName(rawFileName));
+        task.setFileSize(fileSize);
+        task.setFileSha256(fileSha256.toLowerCase());
         task.setChunkSize(chunkSize);
         task.setTotalChunks((int) totalChunks);
         task.setUploadStatus(UploadStatus.NOT_STARTED);
-        int expireDays = request.expireDays() == null ? defaultExpireDays() : request.expireDays();
-        int maxDownloads = request.maxDownloads() == null ? defaultMaxDownloads() : request.maxDownloads();
-        task.setExpireAt(expireDays > 0 ? Instant.now().plus(expireDays, ChronoUnit.DAYS) : null);
-        task.setMaxDownloads(maxDownloads);
+        int effectiveExpireDays = expireDays == null ? defaultExpireDays() : expireDays;
+        int effectiveMaxDownloads = maxDownloads == null ? defaultMaxDownloads() : maxDownloads;
+        task.setExpireAt(effectiveExpireDays > 0
+                ? Instant.now().plus(effectiveExpireDays, ChronoUnit.DAYS) : null);
+        task.setMaxDownloads(effectiveMaxDownloads);
         task.setDownloadCount(0);
-        String flowCode = request.flowCode() == null || request.flowCode().isBlank()
-                ? null : request.flowCode().trim();
-        if (flowCode != null) {
-            flowService.assertSelectable(flowCode);
+        String normalizedFlow = flowCode == null || flowCode.isBlank() ? null : flowCode.trim();
+        if (normalizedFlow != null) {
+            flowService.assertSelectable(normalizedFlow);
         }
-        task.setFlowCode(flowCode);
+        task.setFlowCode(normalizedFlow);
+        task.setBatch(batch);
         taskRepository.save(task);
         auditService.record("创建传输", "TASK", task.getId(), task.getTaskNo() + " " + task.getFileName()
                 + "（通道 " + senderZoneCode + "→" + receiverZoneCode + "）");
         taskEventService.recordCurrent(task, "CREATED",
                 task.getFileName() + "（" + task.getFileSize() + " 字节，通道 "
-                        + srcZone.getName() + "→" + dstZone.getName() + "）");
-        return toDto(task, 0);
+                        + channel.src().getName() + "→" + channel.dst().getName() + "）");
+        return task;
+    }
+
+    /**
+     * 同安全域秒传：仅当同一 sender/receiver/源区域/目标区域/文件 SHA-256 存在已摆渡且 released 文件存在的任务时，
+     * 复制该文件到新任务隔离区并直接标记上传完成。失败（文件被清理、复制异常）静默回退正常上传，不影响创建。
+     */
+    private void tryDedup(TransferTask task, User sender, User receiver) {
+        List<TransferTask> candidates = taskRepository.findDedupCandidates(sender.getId(), receiver.getId(),
+                task.getSenderZone(), task.getReceiverZone(), task.getFileSha256(),
+                List.of(TaskStatus.TRANSFERRED, TaskStatus.RECEIVED));
+        for (TransferTask source : candidates) {
+            if (source.getId().equals(task.getId()) || source.getReleasedPath() == null) {
+                continue;
+            }
+            Path sourcePath;
+            try {
+                sourcePath = Path.of(source.getReleasedPath());
+            } catch (RuntimeException ex) {
+                continue;
+            }
+            if (!Files.isRegularFile(sourcePath) || Files.isDirectory(sourcePath)) {
+                continue;
+            }
+            try {
+                Path payload = storageService.copyIntoQuarantine(sourcePath, task.getId());
+                task.setUploadStatus(UploadStatus.COMPLETED);
+                task.setQuarantinePath(payload.toString());
+                task.setDetectedMimeType(source.getDetectedMimeType());
+                task.setDedupSourceTaskId(source.getId());
+                taskRepository.save(task);
+                auditService.record("秒传", "TASK", task.getId(), task.getTaskNo() + " 命中已摆渡文件，复用任务 "
+                        + source.getTaskNo() + "（SHA-256=" + task.getFileSha256() + "），跳过上传");
+                taskEventService.recordCurrent(task, "DEDUP",
+                        "同安全域秒传：复用任务 " + source.getTaskNo() + " 的已摆渡文件，跳过上传");
+                return;
+            } catch (RuntimeException ex) {
+                storageService.deleteQuarantine(task.getId());
+                return;
+            }
+        }
     }
 
     @Transactional(readOnly = true)
@@ -285,6 +379,42 @@ public class TaskService {
                 .map(task -> toDto(task, (int) chunkRecordRepository.countByTaskId(task.getId())))
                 .toList();
         return new PageResult<>(items, result.getTotalElements(), safePage, safeSize);
+    }
+
+    /**
+     * 批量 ZIP 下载：逐子任务执行与单文件下载一致的校验（已摆渡、目标区域 IP、有效期/次数），并计数 +1。
+     * 审计由批次统一记录一次，避免每文件一条。
+     */
+    @Transactional
+    public DownloadFileDto prepareChildDownload(TransferTask task) {
+        if (task.getStatus() != TaskStatus.TRANSFERRED && task.getStatus() != TaskStatus.RECEIVED) {
+            throw ApiException.badRequest("子任务「" + task.getFileName() + "」尚未完成摆渡，无法打包下载");
+        }
+        if (!ipInReceiverZone(task)) {
+            throw ApiException.forbidden("当前 IP 不属于目标区域");
+        }
+        downloadPolicy.assertDownloadable(task, Instant.now());
+        if (task.getReleasedPath() == null) {
+            throw new ApiException(HttpStatus.INTERNAL_SERVER_ERROR, "文件记录异常，请联系管理员");
+        }
+        Path path = Path.of(task.getReleasedPath());
+        if (!Files.isRegularFile(path)) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "文件「" + task.getFileName() + "」不存在或已被清理");
+        }
+        task.setDownloadCount(task.getDownloadCount() + 1);
+        taskRepository.save(task);
+        return new DownloadFileDto(path, task.getFileName(), task.getFileSize());
+    }
+
+    /** 批次审批用：当前用户是否可审该子任务（与 canApprove 判定一致）。 */
+    public boolean canReview(TransferTask task, CustomUserDetails current) {
+        return current.isApprover()
+                && task.getStatus() == TaskStatus.PENDING_APPROVAL
+                && !task.getSender().getId().equals(current.getId())
+                && (task.getAssignedApprover() == null
+                || task.getAssignedApprover().getId().equals(current.getId())
+                || current.isAdmin())
+                && matchesNodeApprover(task, current);
     }
 
     @Transactional(readOnly = true)
@@ -582,8 +712,75 @@ public class TaskService {
         return toDto(task, 0);
     }
 
+    /**
+     * 旧整文件下载入口（保持兼容）：鉴权/区域/有效期/次数校验通过后计数 +1 并写审计。
+     */
     @Transactional
     public DownloadFileDto prepareDownload(Long id) {
+        TransferTask task = loadDownloadable(id);
+        task.setDownloadCount(task.getDownloadCount() + 1);
+        taskRepository.save(task);
+        auditService.record("下载文件", "TASK", task.getId(),
+                task.getTaskNo() + " 下载 " + task.getFileName()
+                        + "（第 " + task.getDownloadCount() + " 次）");
+        return new DownloadFileDto(Path.of(task.getReleasedPath()), task.getFileName(), task.getFileSize());
+    }
+
+    /**
+     * 断点续传下载起始：与旧下载相同的鉴权/区域/有效期/次数校验，计数在此 +1，随后签发短时令牌。
+     * 之后的 Range 内容请求不再计数，避免同一文件多段传输耗尽下载次数。
+     */
+    @Transactional
+    public DownloadStartResponse startDownload(Long id) {
+        TransferTask task = loadDownloadable(id);
+        task.setDownloadCount(task.getDownloadCount() + 1);
+        taskRepository.save(task);
+        CustomUserDetails current = CurrentUser.get();
+        String downloadToken = jwtService.generateDownloadToken(task.getId(), current.getId());
+        auditService.record("下载文件", "TASK", task.getId(),
+                task.getTaskNo() + " 开始下载 " + task.getFileName()
+                        + "（第 " + task.getDownloadCount() + " 次，断点续传）");
+        taskEventService.recordCurrent(task, "DOWNLOAD_STARTED",
+                "接收人开始下载文件（第 " + task.getDownloadCount() + " 次）");
+        return new DownloadStartResponse(downloadToken, task.getFileName(),
+                task.getFileSize(), task.getFileSha256());
+    }
+
+    /**
+     * 令牌下载内容：校验令牌绑定的任务与用户，仅确认任务仍可读取（状态/文件存在）。
+     * 不再重复计数与目标区域校验——令牌由 start 在通过全部校验后签发。
+     */
+    @Transactional(readOnly = true)
+    public DownloadFileDto authorizeDownloadContent(Long id, String token) {
+        CustomUserDetails current = CurrentUser.get();
+        JwtService.DownloadToken parsed;
+        try {
+            parsed = jwtService.parseDownloadToken(token);
+        } catch (ApiException ex) {
+            throw ApiException.forbidden("下载令牌无效或已过期");
+        }
+        if (!id.equals(parsed.taskId())) {
+            throw ApiException.forbidden("下载令牌与任务不匹配");
+        }
+        if (!current.getId().equals(parsed.userId())) {
+            throw ApiException.forbidden("下载令牌与当前用户不匹配");
+        }
+        TransferTask task = requireTask(id);
+        if (task.getStatus() != TaskStatus.TRANSFERRED && task.getStatus() != TaskStatus.RECEIVED) {
+            throw ApiException.badRequest("文件尚未完成摆渡，无法下载");
+        }
+        if (task.getReleasedPath() == null) {
+            throw new ApiException(HttpStatus.INTERNAL_SERVER_ERROR, "文件记录异常，请联系管理员");
+        }
+        Path path = Path.of(task.getReleasedPath());
+        if (!Files.isRegularFile(path)) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "文件不存在或已被清理");
+        }
+        return new DownloadFileDto(path, task.getFileName(), task.getFileSize());
+    }
+
+    /** 下载前置校验（旧下载与 start 共用）：接收人/管理员、已摆渡、目标区域 IP、有效期/次数、文件存在。 */
+    private TransferTask loadDownloadable(Long id) {
         CustomUserDetails current = CurrentUser.get();
         TransferTask task = requireTask(id);
         boolean allowed = task.getReceiver().getId().equals(current.getId()) || current.isAdmin();
@@ -604,12 +801,7 @@ public class TaskService {
         if (!Files.isRegularFile(path)) {
             throw new ApiException(HttpStatus.NOT_FOUND, "文件不存在或已被清理");
         }
-        task.setDownloadCount(task.getDownloadCount() + 1);
-        taskRepository.save(task);
-        auditService.record("下载文件", "TASK", task.getId(),
-                task.getTaskNo() + " 下载 " + task.getFileName()
-                        + "（第 " + task.getDownloadCount() + " 次）");
-        return new DownloadFileDto(path, task.getFileName(), task.getFileSize());
+        return task;
     }
 
     @Transactional(readOnly = true)
@@ -704,7 +896,12 @@ public class TaskService {
                 .anyMatch(zone -> zone.getCode().equals(task.getReceiverZone()));
     }
 
-    private TaskDto toDto(TransferTask task, int uploadedChunks) {
+    /** 供批量页派生 canDownload：当前 IP 是否属于任务目标区域。 */
+    public boolean isIpInReceiverZone(TransferTask task) {
+        return ipInReceiverZone(task);
+    }
+
+    public TaskDto toDto(TransferTask task, int uploadedChunks) {
         TaskFlowInstance instance = flowInstanceRepository.findFirstByTaskIdOrderByIdDesc(task.getId()).orElse(null);
         String flowCode;
         String flowName = null;
@@ -764,7 +961,10 @@ public class TaskService {
                 flowName,
                 currentNodeOrder,
                 totalNodes,
-                currentNodeName);
+                currentNodeName,
+                task.getBatch() == null ? null : task.getBatch().getId(),
+                task.getDedupSourceTaskId(),
+                task.getDedupSourceTaskId() != null);
     }
 
     /** 任务存的是区域 code 快照，展示名按当前区域配置解析；区域已删除时回退为 code。 */

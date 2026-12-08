@@ -55,17 +55,21 @@ http.interceptors.response.use(
   }
 )
 
-export async function downloadFile(taskId, fallbackName) {
-  const response = await http.get(`/tasks/${taskId}/download`, { responseType: 'blob' })
-  const disposition = response.headers['content-disposition'] || ''
-  let fileName = fallbackName || 'download.bin'
-  const utf8Match = /filename\*=UTF-8''([^;]+)/i.exec(disposition)
-  const plainMatch = /filename="?([^";]+)"?/i.exec(disposition)
+function resolveFileName(disposition, fallback) {
+  let fileName = fallback || 'download.bin'
+  const header = disposition || ''
+  const utf8Match = /filename\*=UTF-8''([^;]+)/i.exec(header)
+  const plainMatch = /filename="?([^";]+)"?/i.exec(header)
   if (utf8Match) {
     fileName = decodeURIComponent(utf8Match[1])
   } else if (plainMatch) {
     fileName = plainMatch[1]
   }
+  return fileName
+}
+
+function saveResponseBlob(response, fallbackName) {
+  const fileName = resolveFileName(response.headers['content-disposition'], fallbackName)
   const blob = new Blob([response.data])
   const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
@@ -75,6 +79,18 @@ export async function downloadFile(taskId, fallbackName) {
   link.click()
   document.body.removeChild(link)
   URL.revokeObjectURL(url)
+  return fileName
+}
+
+export async function downloadFile(taskId, fallbackName) {
+  const response = await http.get(`/tasks/${taskId}/download`, { responseType: 'blob' })
+  return saveResponseBlob(response, fallbackName)
+}
+
+export async function downloadBatchZip(batchId, fallbackName) {
+  // ZIP 不支持续传，可能较大：关闭超时，整体缓冲后触发保存
+  const response = await http.get(`/batches/${batchId}/download`, { responseType: 'blob', timeout: 0 })
+  return saveResponseBlob(response, fallbackName || `batch-${batchId}.zip`)
 }
 
 export default http

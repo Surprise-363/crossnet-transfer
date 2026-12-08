@@ -35,6 +35,12 @@ const routes = [
         meta: { title: '审批工作台', roles: ['APPROVER', 'ADMIN'] }
       },
       {
+        path: 'batches',
+        name: 'batches',
+        component: () => import('../views/BatchesView.vue'),
+        meta: { title: '批量传输' }
+      },
+      {
         path: 'inbox',
         name: 'inbox',
         component: () => import('../views/InboxView.vue'),

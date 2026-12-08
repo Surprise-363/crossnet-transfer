@@ -91,6 +91,14 @@ public class TransferTask {
     @Column(length = 500)
     private String releasedPath;
 
+    /** 所属批量父任务；可空（普通单文件任务）。不级联删除，批次删除不影响子任务。 */
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "batch_id")
+    private TransferBatch batch;
+
+    /** 秒传来源任务 id：非空表示本任务通过同安全域去重复用了已有 released 文件，跳过了上传。 */
+    private Long dedupSourceTaskId;
+
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "reviewer_id")
     private User reviewer;
@@ -312,6 +320,22 @@ public class TransferTask {
 
     public User getReviewer() {
         return reviewer;
+    }
+
+    public TransferBatch getBatch() {
+        return batch;
+    }
+
+    public void setBatch(TransferBatch batch) {
+        this.batch = batch;
+    }
+
+    public Long getDedupSourceTaskId() {
+        return dedupSourceTaskId;
+    }
+
+    public void setDedupSourceTaskId(Long dedupSourceTaskId) {
+        this.dedupSourceTaskId = dedupSourceTaskId;
     }
 
     public void setReviewer(User reviewer) {

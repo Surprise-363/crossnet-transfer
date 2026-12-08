@@ -26,7 +26,8 @@ Jenkins 192.168.113.102:8080  --轮询 GitHub--> 构建 --> ssh/scp 部署 FE1/F
 - nginx：`/etc/nginx/conf.d/crossnet.conf`(server) + `crossnet-upstream.conf`(upstream)；删除默认 server 块独占 80。
 - **SELinux**：CentOS7 Enforcing 会拒绝 nginx 连 upstream（502/Permission denied）。必须 `setsebool -P httpd_can_network_connect 1`（已固化进 deploy-frontend.sh）。
 - **XFF 防伪造**：nginx 边缘必须用 `proxy_set_header X-Forwarded-For $remote_addr;`（覆盖而非追加），否则客户端自带 XFF 可伪造 IP 绕过区域判定；配置见 deploy/nginx/crossnet.conf。
-- **共享存储**：双活后端不能各用本地磁盘，否则跨节点下载找不到文件。BE1 export `/opt/crossnet/storage`(rw,sync,no_root_squash) 给 .106；BE2 fstab `_netdev` 挂载。
+- **共享存储**：双活后端不能各用本地磁盘，否则跨节点下载找不到文件。BE1 export `/opt/crossnet/storage`(rw,sync,no_root_squash) 给 .106；BE2 fstab `_netdev` 挂载。同安全域秒传依赖 released 文件在共享存储上可读，跨节点复制走同一 NFS 路径。
+- **流式下载**：断点续传（`/api/tasks/{id}/download/content` 206 分段）与批量 ZIP 为流式响应，`Range/Content-Range/Accept-Ranges` 由 nginx 默认透传；如大文件下载希望减少 nginx 磁盘缓冲，可在 `/api/` 反代处加 `proxy_buffering off;`（只影响吞吐体验，不改变行为）。下载令牌 10 分钟有效，与后端时钟需保持同步（NTP）。
 - 后端 systemd：`crossnet-backend.service`，Environment 注入 DB/端口/STORAGE_ROOT；`Restart=on-failure`。
 - 防火墙：FE 80、BE 8080、BE1 nfs/mountd/rpc-bind。
 - SSH 部署免密：root + 宿主机 id_ed25519；Jenkins 凭据 id `crossnet-ssh-key`。

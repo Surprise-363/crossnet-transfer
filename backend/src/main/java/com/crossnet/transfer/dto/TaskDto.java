@@ -45,5 +45,8 @@ public record TaskDto(
         String flowName,
         Integer currentNodeOrder,
         int totalNodes,
-        String currentNodeName) {
+        String currentNodeName,
+        Long batchId,
+        Long dedupSourceTaskId,
+        boolean dedup) {
 }

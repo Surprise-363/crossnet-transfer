@@ -47,6 +47,30 @@ public interface TransferTaskRepository extends JpaRepository<TransferTask, Long
 
     long countBySenderId(Long senderId);
 
+    List<TransferTask> findByBatchIdOrderByIdAsc(Long batchId);
+
+    /**
+     * 秒传候选：同发送人/接收人/源区域/目标区域/文件哈希，且已完成摆渡（released 文件存在性由调用方校验）。
+     * 仅按精确组合查询，禁止跨用户或跨区域命中，避免被用于内容探测。
+     */
+    @Query("""
+            select t from TransferTask t
+            where t.sender.id = :senderId
+              and t.receiver.id = :receiverId
+              and t.senderZone = :senderZone
+              and t.receiverZone = :receiverZone
+              and lower(t.fileSha256) = lower(:fileSha256)
+              and t.status in :statuses
+              and t.releasedPath is not null
+            order by t.id desc
+            """)
+    List<TransferTask> findDedupCandidates(@Param("senderId") Long senderId,
+                                           @Param("receiverId") Long receiverId,
+                                           @Param("senderZone") String senderZone,
+                                           @Param("receiverZone") String receiverZone,
+                                           @Param("fileSha256") String fileSha256,
+                                           @Param("statuses") Collection<TaskStatus> statuses);
+
     boolean existsByFlowCode(String flowCode);
 
     long countByReceiverIdAndStatusIn(Long receiverId, Collection<TaskStatus> statuses);

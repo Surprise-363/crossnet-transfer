@@ -6,12 +6,12 @@
 
 | 层级 | 范围 | 技术 | 命令 | 数量基线 |
 |---|---|---|---|---|
-| 后端单元 | 存储/JWT/下载策略/类型检测/邮件模板记录/通知/超时/邮件重试/任务调度 | JUnit 5 + 临时目录 + Mockito | `mvn test` | 约 40 |
-| 后端集成 | 全流程 + 转审/事件/统计/限制/RBAC/区域/审批流多级/定时任务/旧库迁移 | Spring Boot + MockMvc + H2(MySQL 模式，独立库隔离) | `mvn test` | 约 14 |
-| 前端单元 | 格式化/下载策略/事件映射/上传器/状态标签/useZones/审批流页/定时任务页 | Vitest + jsdom + Vue Test Utils | `npm test` | 26 |
-| 端到端 | 真实 MySQL + 真实 HTTP 多账号全流程 + 转审/事件/统计/类型/限制/邮件模板 | Node 原生 fetch | `node scripts/e2e-test.mjs` | 43 断言 |
+| 后端单元 | 存储/JWT（含下载令牌）/下载策略/类型检测/邮件模板记录/通知/超时/邮件重试/任务调度 | JUnit 5 + 临时目录 + Mockito | `mvn test` | 约 41 |
+| 后端集成 | 全流程 + 转审/事件/统计/限制/RBAC/区域/审批流多级/定时任务/旧库迁移 + 批量/ZIP/秒传 + Range 断点续传下载 | Spring Boot + MockMvc + H2(MySQL 模式，独立库隔离) | `mvn test` | 约 16 |
+| 前端单元 | 格式化/下载策略/事件映射/上传器/下载器（Range 续传）/状态标签/useZones/审批流页/定时任务页/批量页 | Vitest + jsdom + Vue Test Utils | `npm test` | 32 |
+| 端到端 | 真实 MySQL + 真实 HTTP 多账号全流程 + 转审/事件/统计/类型/限制/邮件模板 + Range 下载/批量 ZIP/秒传 | Node 原生 fetch | `node scripts/e2e-test.mjs` | 67 断言 |
 
-后端合计 54 项测试全绿。
+后端合计 70 项测试全绿；前端 32 项全绿；E2E 67 项断言全绿。
 
 ## 2. 一键命令
 
@@ -27,7 +27,7 @@ powershell -ExecutionPolicy Bypass -File scripts/verify-all.ps1 -SkipBuild
 powershell -ExecutionPolicy Bypass -File scripts/verify-all.ps1 -SkipTests
 ```
 
-E2E 会在开发库创建 `E2E` 前缀任务与审计，清理：
+E2E 会在开发库创建 `E2E` 前缀任务/批次与审计，清理：
 
 ```bash
 ssh root@192.168.113.101 'set -a; . /root/mysql-root.env; set +a; docker exec -i mysql84 mysql -uroot -p"$MYSQL_ROOT_PASSWORD" crossnet_transfer' < scripts/cleanup-e2e.sql
@@ -46,6 +46,8 @@ ssh root@192.168.113.101 'set -a; . /root/mysql-root.env; set +a; docker exec -i
 - 修 bug 必须先有能复现的最小测试（红），再修复（绿）。
 - 后端业务流程改动：更新 `TransferFlowIntegrationTest` 或新增断言；纯算法/文件操作进 `StorageServiceTest`。
 - 前端断点续传逻辑改动：必须覆盖 `uploader.test.js` 的续传/完成/大小不符三种路径。
+- 下载器改动：必须覆盖 `downloader.test.js` 的 Range 分块/断点续传/SHA 不符/令牌失败/内存上限路径。
+- 批量与秒传改动：`BatchFlowIntegrationTest` 覆盖创建→上传→提交→审批→接收→ZIP 与秒传；Range 下载由 `DownloadResumeIntegrationTest` 覆盖；E2E 另做真实 MySQL 校验。
 - API 行为变化：同步 `docs/spec/api.md` 与 `scripts/e2e-test.mjs`。
 - 测试不得依赖执行顺序；不得写入真实 `storage/`；不得依赖手工数据。
 
@@ -60,9 +62,13 @@ ssh root@192.168.113.101 'set -a; . /root/mysql-root.env; set +a; docker exec -i
 
 - Windows 下 `StorageService.safeFileName` 不得先调用 `Paths.get` 再清洗：含 `:` 会抛 `InvalidPathException`（单测已覆盖，运行时改为先按分隔符截取再清洗）。
 - 集成测试使用 H2，保留 `NON_KEYWORDS` 以兼容 MySQL 表字段名（size/action/role/password）。
-- 前端测试模拟 `uploadApi`；不要发真实请求。
+- 前端测试模拟 `uploadApi` / `batchApi`；不要发真实请求。
 - 测试 profile 默认 `app.transfer.default-max-downloads=1`，用于覆盖下载次数限制；前端 E2E 通过创建参数显式设置。
 - Tika 检测基于内容，测试文件用文本内容即可得到具体 MIME（不依赖扩展名）。
 - 邮件默认关闭：集成测试断言模板已初始化且发送记录为 0；发送/失败/重发逻辑用 Mockito 单测覆盖。
 - 超时提醒通过 `ApprovalTimeoutService.scanOverdue()` 直接调用测试，避免依赖定时器。
 - E2E 依赖演示账号，仅在 `sys_user` 为空时由 DataSeeder 创建，重装库后自动恢复。
+- E2E 依赖 INNER/OUTER 的区域网段不重叠（INNER=`192.168.113.0/24`、OUTER=`192.168.3.0/24`）；若在演示环境手工加过重叠网段，需先恢复否则通道断言失败。
+- MockMvc 测流式响应（`StreamingResponseBody`）需 `asyncDispatch`；异步派发会重走过滤器链，`JwtAuthFilter` 已对 async 派发重新认证（`shouldNotFilterAsyncDispatch=false`）。
+- E2E 的 ZIP 断言用内置最小解析器（deflate/store），不引入第三方依赖。
+- 断点续传下载计数只在 start +1：断言 `downloadCount` 时不要按 Range 请求次数计算。

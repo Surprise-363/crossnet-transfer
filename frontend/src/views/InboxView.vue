@@ -2,7 +2,6 @@
 import { onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { taskApi } from '../api'
-import { downloadFile } from '../api/http'
 import {
   canDownloadByPolicy,
   downloadQuotaLabel,
@@ -15,6 +14,7 @@ import { useWideScreen } from '../composables/useWideScreen'
 import { useZones } from '../composables/useZones'
 import TaskStatusTag from '../components/TaskStatusTag.vue'
 import TaskDetailDrawer from '../components/TaskDetailDrawer.vue'
+import DownloadDialog from '../components/DownloadDialog.vue'
 
 const isWide = useWideScreen()
 const { label: zoneLabel, load: loadZones } = useZones()
@@ -26,6 +26,8 @@ const size = 10
 const keyword = ref('')
 const detailVisible = ref(false)
 const detailTaskId = ref(null)
+const downloadVisible = ref(false)
+const downloadTask = ref(null)
 
 async function load() {
   loading.value = true
@@ -66,13 +68,9 @@ async function receive(row) {
   load()
 }
 
-async function download(row) {
-  try {
-    await downloadFile(row.id, row.fileName)
-    ElMessage.success('已开始下载')
-  } catch {
-    // 错误已提示
-  }
+function download(row) {
+  downloadTask.value = row
+  downloadVisible.value = true
 }
 
 onMounted(() => {
@@ -162,5 +160,6 @@ onMounted(() => {
     </div>
 
     <TaskDetailDrawer v-model="detailVisible" :task-id="detailTaskId" @refresh="load" />
+    <DownloadDialog v-model="downloadVisible" :task="downloadTask" @finished="load" />
   </div>
 </template>

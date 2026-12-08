@@ -26,6 +26,7 @@ const menuItems = computed(() => {
   const items = [
     { path: '/dashboard', label: '工作台', icon: 'Odometer' },
     { path: '/transfers', label: '我的传输', icon: 'UploadFilled' },
+    { path: '/batches', label: '批量传输', icon: 'Files' },
     { path: '/inbox', label: '接收箱', icon: 'Download' }
   ]
   if (auth.isApprover) {

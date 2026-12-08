@@ -143,6 +143,31 @@ public class StorageService {
         deleteRecursively(chunksDir(taskId));
     }
 
+    /**
+     * 秒传：把已有 released 文件复制到目标任务隔离区 payload.bin。
+     * 先写同目录临时文件再原子重命名，保证 NFS 上目标端可见完整文件；大小不一致直接失败（调用方回退正常上传）。
+     */
+    public Path copyIntoQuarantine(Path source, Long taskId) {
+        if (source == null || !Files.isRegularFile(source)) {
+            throw ApiException.badRequest("秒传源文件不存在");
+        }
+        Path target = payloadPath(taskId);
+        Path temp = quarantineDir(taskId).resolve("payload.bin.tmp");
+        try {
+            Files.createDirectories(quarantineDir(taskId));
+            Files.copy(source, temp, StandardCopyOption.REPLACE_EXISTING);
+            if (Files.size(temp) != Files.size(source)) {
+                Files.deleteIfExists(temp);
+                throw ApiException.badRequest("秒传复制文件大小不一致");
+            }
+            Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
+            return target;
+        } catch (IOException ex) {
+            deleteQuietly(temp);
+            throw new ApiException(HttpStatus.INTERNAL_SERVER_ERROR, "秒传复制文件失败: " + ex.getMessage());
+        }
+    }
+
     public void deletePayload(Long taskId) {
         deleteQuietly(payloadPath(taskId));
         deleteQuietly(quarantineDir(taskId).resolve("payload.bin.tmp"));

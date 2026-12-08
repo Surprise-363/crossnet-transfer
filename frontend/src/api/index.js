@@ -26,6 +26,22 @@ export const uploadApi = {
   complete: (id) => http.post(`/tasks/${id}/upload/complete`)
 }
 
+export const downloadApi = {
+  // 断点续传起始：返回 {downloadToken,fileName,fileSize,fileSha256}，下载计数在此 +1
+  start: (id) => http.post(`/tasks/${id}/download/start`)
+}
+
+export const batchApi = {
+  // files: [{fileName,fileSize,fileSha256,chunkSize}]，1..50 个；每个文件生成一个子任务
+  create: (payload) => http.post('/batches', payload),
+  list: (params) => http.get('/batches', { params }),
+  detail: (id) => http.get(`/batches/${id}`),
+  submit: (id) => http.post(`/batches/${id}/submit`),
+  cancel: (id) => http.post(`/batches/${id}/cancel`),
+  approve: (id, comment) => http.post(`/batches/${id}/approve`, { comment }),
+  receive: (id) => http.post(`/batches/${id}/receive`)
+}
+
 export const userApi = {
   // zone 可选：按区域 code 过滤接收人（新建传输选定通道目标区域后使用）
   options: (zone) => http.get('/users/options', { params: zone ? { zone } : {} }),

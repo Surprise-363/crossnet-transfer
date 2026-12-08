@@ -33,6 +33,8 @@ flowchart LR
 | RBAC | 动态角色/权限点/区域、IP 区域解析与通道 | RoleService / ZoneService / RbacInitializer / PermissionCodes / ChannelController |
 | 审批流引擎 | 流程定义、实例化、逐节点推进 | FlowService / FlowInitializer / TaskFlowInstance |
 | 任务调度 | 注册表 + 周期调度 + 日志 | JobScheduler / JobService / JobHandler / MailRetryService |
+| 批量传输 | 父任务 + 子任务编排、聚合状态、ZIP 打包 | BatchService / BatchController / TransferBatch |
+| 断点续传下载 | start 令牌 + Range 分段 + 增量 SHA-256 | TaskService（startDownload/authorizeDownloadContent）/ JwtService.DownloadToken / ResumableDownloader |
 
 前端为单应用双门户：用户端 `/`（LayoutView）与管理端 `/admin`（AdminLayoutView），按角色/权限路由守卫。
 调度模型：JobScheduler 每 30s 扫描到期 enabled 任务驱动 handler（approval-timeout、mail-retry），不再使用分散的 @Scheduled 业务注解。
@@ -66,7 +68,51 @@ sequenceDiagram
   API-->>FE: sha256
 ```
 
-### 3.2 审批与摆渡
+### 3.2 批量传输与同安全域秒传
+
+```mermaid
+sequenceDiagram
+  participant FE as 前端（批量页）
+  participant API as BatchService
+  participant TS as TaskService
+  participant FS as 存储
+  participant AP as 审批员
+  FE->>API: POST /batches（1..50 文件）
+  API->>TS: resolveChannel（IP 源区域 + 接收人目标区域）
+  loop 每个文件
+    API->>TS: createSubTask
+    TS->>FS: 秒传命中？复制 released → quarantine/payload.bin
+    TS-->>API: 子任务（dedup=true / NOT_STARTED）
+  end
+  FE->>FE: 顺序 ChunkUploader 上传（秒传子任务 init 直接 COMPLETED）
+  FE->>API: submit（全部 COMPLETED）
+  API->>TS: 逐子任务 submit
+  AP->>API: approve（逐个可审子任务，多级每次一节点）
+  API->>TS: approve → 摆渡
+  FE->>API: GET /batches/{id}/download
+  API->>TS: 逐子任务校验/计数
+  API-->>FE: ZIP 流（中文名去重）
+```
+
+### 3.3 断点续传下载
+
+```mermaid
+sequenceDiagram
+  participant FE as 前端 ResumableDownloader
+  participant API as TaskController
+  participant TS as TaskService
+  FE->>API: POST /tasks/{id}/download/start
+  API->>TS: 鉴权/区域/有效期/次数校验 + 计数 +1
+  TS-->>FE: downloadToken（10min，绑定 taskId+userId）
+  loop 每 8MB
+    FE->>API: GET /download/content?token=... + Range
+    API-->>FE: 206 + Content-Range（不计数）
+  end
+  FE->>FE: 合并 Blob + 增量 SHA-256 比对
+  FE-->>FE: 校验通过触发保存
+```
+
+### 3.4 审批与摆渡
 
 ```mermaid
 sequenceDiagram
@@ -96,6 +142,7 @@ storage/
 - 文件名经 `safeFileName` 清洗，防路径穿越；DB 保存绝对路径。
 - 合片先写 `payload.bin.tmp`，校验大小后原子替换。
 - 取消任务删除隔离区；审批通过复制后删除隔离区。
+- 秒传复用 released 文件时先复制到 `quarantine/{newTaskId}/payload.bin.tmp`（同目录临时文件 + 原子重命名，保证 NFS 可见完整文件），再走正常审批摆渡。
 
 ## 5. 数据与事务
 
@@ -111,8 +158,10 @@ storage/
 - 角色鉴权：方法级 `@PreAuthorize`（管理员接口）+ service 内业务校验（发送人/接收人/审批人/通道）。
 - IP 驱动区域与通道：`ClientIpResolver` 解析客户端 IP——仅当 `remoteAddr` 命中可信代理（`app.security.trusted-proxies`）时采信 `X-Forwarded-For` 第一个值，否则用 `remoteAddr`（防伪造）。`ZoneService.resolveZonesByIp` 返回 enabled 且 ip∈ipRanges 且 ∉excludeRanges 的区域（允许重叠，可多个）。`GET /api/channels` 据此列出 src→dst 有序对。
 - 创建传输：源区域取自 IP 解析（非发送者账号 zone），目标区域须启用、!= 源且等于接收人账号区域；`task.senderZone/receiverZone` 存通道快照。
-- 下载管控：`prepareDownload` 与 `permissions.canDownload` 均要求下载者当前 IP 解析区域包含 `task.receiverZone`，否则 403；与 `DownloadPolicy`（有效期/次数）叠加。
-- CORS 仅允许配置来源；上传限制单请求 64MB；分片上限 32MB。
+- 跨网/下载校验：下载者当前 IP 解析出的区域必须包含 `receiverZone`，否则 403；`permissions.canDownload` 与该判定一致；批量 ZIP 逐子任务执行同一校验。
+- 断点续传下载令牌：JWT 携带 `tid/uid/typ=download`，10 分钟有效；`content` 接口仅认该令牌且要求 `uid` 与当前登录用户一致，登录 JWT 不可复用。
+- 流式响应（`StreamingResponseBody`）在 ASYNC 派发时会再次经过过滤器链，`JwtAuthFilter` 必须对 async 派发重新认证（否则异步线程无 SecurityContext）。
+- CORS 仅允许配置来源；上传限制单请求 64MB；分片上限 32MB；下载响应暴露 `Content-Disposition/Content-Range/Accept-Ranges`。
 
 ## 7. 配置与部署
 
@@ -147,3 +196,6 @@ storage/
 - 邮件发送失败：写入 mail_record（FAILED）并记录告警，不影响提交/审批/接收事务；管理员可重发。
 - 转审冲突：任务指定审批人后，其他审批人操作返回 403；管理员保留处理权。
 - 超时扫描：同一任务在提醒间隔内只提醒一次；扫描异常只记录日志，不影响业务。
+- 下载令牌过期：Range 请求 403，前端用同一 start 重新取令牌（旧行为会重新计数，前端仅在同一会话内复用令牌）。
+- 秒传复制失败（源文件被清理、大小不一致）：删除隔离区临时文件并回退为正常上传，批次创建不失败。
+- 批量 ZIP 中断：响应已提交后无法回滚，已计入的下载次数不回退；前端整体缓冲，刷新需重新下载（ZIP 不支持续传）。

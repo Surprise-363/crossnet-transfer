@@ -38,11 +38,21 @@ Base URL：`/api`。除登录外均需 `Authorization: Bearer <JWT>`。
 | POST | /tasks/{id}/approve | 审批员/管理员 | `{comment?}`；自动摆渡 |
 | POST | /tasks/{id}/reject | 审批员/管理员 | `{comment}` 必填 |
 | POST | /tasks/{id}/receive | 接收人 | TRANSFERRED → RECEIVED |
-| GET | /tasks/{id}/download | 接收人/管理员 | 二进制流；下载者当前 IP 解析区域须包含任务目标区域，否则 403「当前 IP 不属于目标区域」；过期或次数用尽返回 403；每次成功请求计数 +1 |
+| GET | /tasks/{id}/download | 接收人/管理员 | 二进制流（兼容旧调用）；下载者当前 IP 解析区域须包含任务目标区域，否则 403「当前 IP 不属于目标区域」；过期或次数用尽返回 403；每次成功请求计数 +1 |
+| POST | /tasks/{id}/download/start | 接收人/管理员 | 断点续传起始：与旧下载同样的鉴权/目标区域/有效期/次数校验，**计数在此 +1**，返回 `{downloadToken,fileName,fileSize,fileSha256}`；令牌 JWT 绑定 taskId+userId，10 分钟有效 |
+| GET | /tasks/{id}/download/content?token= | 接收人/管理员 | 令牌下载内容：校验令牌 taskId/userId 与当前用户一致，支持单段 `Range`；有 Range 返回 206 + `Content-Range/Content-Length/Accept-Ranges: bytes`，无 Range 返回 200 整文件；**不重复计数**；令牌无效/过期/与任务或用户不匹配返回 403 |
 
 `permissions` 字段：`canUpload / canSubmit / canCancel / canApprove / canReject / canReceive / canDownload`，前端不得自行推断（`canDownload` 已包含有效期、次数与下载者 IP 属目标区域判断）。
 
-任务字段包含 `detectedMimeType`（合片后真实类型）、`expireAt`、`maxDownloads`、`downloadCount`、`assignedApproverId/Name`、`approvalDueAt`。
+任务字段包含 `detectedMimeType`（合片后真实类型）、`expireAt`、`maxDownloads`、`downloadCount`、`assignedApproverId/Name`、`approvalDueAt`、`batchId`（所属批次，可空）、`dedupSourceTaskId` / `dedup`（秒传来源与标记）。
+
+### 3.1 断点续传下载细节
+
+- `start` 与旧 `GET /download` 共用校验（接收人/管理员、已摆渡、目标区域 IP、有效期、次数、文件存在）。
+- `content` 仅校验令牌（taskId+userId 匹配当前登录用户）与任务仍可读（TRANSFERRED/RECEIVED、released 文件存在），不再重复做有效期/次数/区域判定。
+- Range 只支持单段：`bytes=start-end` / `bytes=start-`；多段或越界返回 416 + `Content-Range: bytes */size`。
+- 令牌类型声明为 `download`，登录 JWT 不能用于该接口（403）。
+- 前端 `src/utils/downloader.js` 按 8MB 分块，`localStorage` 以 `crossnet_download_{taskId}` 记录已下载字节；同一会话内中断可从断点继续且复用令牌（不重复计数）。
 
 ## 4. 分片上传
 
@@ -58,6 +68,26 @@ Base URL：`/api`。除登录外均需 `Authorization: Bearer <JWT>`。
 - 分片序号 0 ≤ index < totalChunks。
 - 已完成（COMPLETED）任务不再接受分片。
 - 中断恢复：重新调用 init 获取 `uploadedChunks`，跳过已传分片即可。
+
+### 4.1 批量传输
+
+| 方法 | 路径 | 角色 | 说明 |
+|---|---|---|---|
+| POST | /batches | 已登录 | `{title,remark,receiverId,srcZoneCode,dstZoneCode,expireDays?,maxDownloads?,files:[{fileName,fileSize,fileSha256,chunkSize}]}`；1..50 个文件；复用单任务通道/IP/扩展名校验；每个文件生成一个子任务（`batchId` 关联），返回 `BatchDto`（含 children 与 permissions） |
+| GET | /batches?scope=&keyword=&page=&size= | 已登录 | `scope=mine`（发送人）/ `inbox`（接收人）；分页返回批次 + 子任务简要信息与派生状态 |
+| GET | /batches/{id} | 发送人/接收人/审批员/管理员 | 批次详情（含 children 与权限） |
+| POST | /batches/{id}/submit | 发送人 | 要求所有子任务 `uploadStatus=COMPLETED` 且状态为 DRAFT/REJECTED；逐个调用单任务提交，任一失败整体回滚 |
+| POST | /batches/{id}/cancel | 发送人 | 取消所有可取消子任务（DRAFT/PENDING_APPROVAL/REJECTED） |
+| POST | /batches/{id}/approve | 审批员/管理员 | `{comment?}`；对当前可审子任务逐个调用单任务审批（多级流程每次推进一个节点）；无可审子任务返回 400 |
+| POST | /batches/{id}/receive | 接收人 | 对所有 TRANSFERRED 子任务确认接收 |
+| GET | /batches/{id}/download | 接收人 | 所有子任务必须 TRANSFERRED/RECEIVED；逐子任务执行目标区域 IP/有效期/次数校验并计数；ZIP 流式返回（UTF-8 中文名、同名追加 `(1)`）；审计仅记录一次“批量下载” |
+
+`BatchDto`：`id/batchNo/title/remark/sender*/receiver*/status/totalFiles/totalSize/completedUploads/createdAt/children/permissions`。
+`status` 为聚合派生值（不落库）：全员 RECEIVED→RECEIVED；全员 TRANSFERRED/RECEIVED→TRANSFERRED；存在 PENDING_APPROVAL→PENDING_APPROVAL；存在 REJECTED→REJECTED；存在 CANCELLED→CANCELLED；其余 DRAFT。
+`BatchPermissionsDto`：`canUpload/canSubmit/canCancel/canApprove/canReceive/canDownload`（批次级，前端不得自行推断）。
+子任务上传复用 `POST /tasks/{id}/upload/*`，前端顺序上传。
+
+秒传：批量创建子任务时若命中同 sender/receiver/源区域/目标区域 + 相同 SHA-256 且已摆渡（released 文件存在）的任务，子任务直接 `uploadStatus=COMPLETED`、`dedup=true`、`dedupSourceTaskId=<源任务>`，审计“秒传”；仅此场景启用，失败回退正常上传。
 
 ## 5. 用户与审计
 
@@ -105,5 +135,6 @@ FlowNode：`nodeOrder/name/approverType(PERMISSION|USER)/approverValue/signType(
 ## 6. 前端调用映射
 
 - `src/api/index.js` 为唯一 API 出口；禁止组件内直接 `fetch`。
-- 上传使用 `src/utils/uploader.js` 的 `ChunkUploader`（3 并发、断点续传、进度回调）。
-- 下载使用 `src/api/http.js` 的 `downloadFile`（解析 `Content-Disposition` 文件名）。
+- 上传使用 `src/utils/uploader.js` 的 `ChunkUploader`（3 并发、断点续传、进度回调）；批量页对每个子任务顺序复用该上传器。
+- 单文件下载使用 `src/utils/downloader.js` 的 `ResumableDownloader`（start 令牌 + 8MB Range 分块 + 进度/续传 + SHA-256 校验），页面组件为 `DownloadDialog`；`src/api/http.js` 的 `downloadFile` 仍保留（旧整文件接口）。
+- 批量 ZIP 下载使用 `src/api/http.js` 的 `downloadBatchZip`（整体缓冲，不支持续传）。

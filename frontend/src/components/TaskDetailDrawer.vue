@@ -3,7 +3,6 @@ import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { DocumentCopy, UploadFilled } from '@element-plus/icons-vue'
 import { taskApi, userApi } from '../api'
-import { downloadFile } from '../api/http'
 import {
   eventMeta,
   formatBytes,
@@ -14,6 +13,7 @@ import {
 } from '../utils/format'
 import { useZones } from '../composables/useZones'
 import TaskStatusTag from './TaskStatusTag.vue'
+import DownloadDialog from './DownloadDialog.vue'
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
@@ -30,6 +30,7 @@ const delegateVisible = ref(false)
 const delegateApprovers = ref([])
 const delegateForm = reactive({ approverId: null, comment: '' })
 const delegating = ref(false)
+const downloadVisible = ref(false)
 
 const task = computed(() => detail.value?.task || null)
 const permissions = computed(() => detail.value?.permissions || {})
@@ -192,14 +193,8 @@ async function doReceive() {
   await afterAction()
 }
 
-async function doDownload() {
-  try {
-    await downloadFile(task.value.id, task.value.fileName)
-    ElMessage.success('已开始下载')
-    emit('refresh')
-  } catch {
-    // 错误已提示
-  }
+function doDownload() {
+  downloadVisible.value = true
 }
 
 async function afterAction() {
@@ -447,6 +442,8 @@ async function submitDelegate() {
       <el-empty v-else-if="!loading" description="暂无任务数据" />
     </div>
   </el-drawer>
+
+  <DownloadDialog v-model="downloadVisible" :task="task" @finished="afterAction" />
 
   <el-dialog v-model="delegateVisible" title="转交审批" width="460px" :close-on-click-modal="false">
     <el-form label-width="90px">
