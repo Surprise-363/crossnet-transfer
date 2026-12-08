@@ -12,13 +12,17 @@
 ## 2. 必读顺序
 
 1. `AGENTS.md`（本文件）
-2. `docs/spec/product.md` — 需求与验收标准
-3. `docs/spec/architecture.md` — 模块、时序、存储、安全
-4. `docs/spec/data-model.md` — 实体、状态机、不变量
-5. `docs/spec/api.md` — 接口契约
-6. `docs/spec/testing.md` — 测试金字塔、命令、CI
-7. `docs/tasks/backlog.md` — 当前任务与状态
-8. `docs/decisions/*.md` — 已定架构决策（不要静默推翻）
+2. `docs/AI_NATIVE.md` — AI 开发闭环、人工介入点、产物与边界
+3. `docs/spec/P0.md` — 本期范围、场景与验收索引
+4. `docs/spec/product.md` — 需求与验收标准（行为权威）
+5. `docs/spec/architecture.md` — 模块、时序、存储、安全
+6. `docs/spec/data-model.md` — 实体、状态机、不变量
+7. `docs/spec/api.md` — 接口契约
+8. `docs/spec/testing.md` — 测试金字塔、命令、CI
+9. `docs/spec/deployment.md` — 拓扑、发布、运维
+10. `docs/tasks/P0.md` 与 `docs/tasks/backlog.md` — 任务与状态
+11. `docs/adr/*.md`、`docs/decisions/*.md` — 已定架构决策（不要静默推翻）
+12. `docs/verification.md` — 最近验证命令与结果
 
 ## 3. 常用命令
 
@@ -82,11 +86,18 @@ frontend/                Vue 3 前端
   src/composables/       useWideScreen、useZones、useSecurityLevels
   src/views/             登录、工作台、传输、批量传输、审批工作台、接收箱、统计看板、用户、邮件、审计、密级管理、DLP 规则
   src/utils/             格式化、Chunker（断点续传上传）、downloader（Range 下载/断点记录）、preview（预览 MIME 判断）
-scripts/                 e2e 验收、构建验证、数据清理 SQL
+deploy/                  发布脚本（backend/frontend/healthcheck）与 nginx 配置
+scripts/                 e2e 验收、构建/测试包装、一键验证、数据清理 SQL
 sql/init.sql             建库脚本（表由 JPA 自动创建）
 storage/                 quarantine（隔离区）/ released（接收区），勿提交
-docs/                    spec / decisions / tasks
-.github/workflows/ci.yml CI：后端测试、前端测试、MySQL E2E
+docs/
+  AI_NATIVE.md           AI 开发闭环、工具链、人工介入点、边界
+  spec/                  产品、P0 范围、架构、数据模型、API、测试、部署
+  adr/                   新 ADR（0006+）；decisions/ 为 0001-0005 历史决策
+  tasks/                 P0 任务表、backlog、任务模板
+  verification.md        最近验证命令、结果、已知边界
+Jenkinsfile              Jenkins 流水线（SCM 轮询 → 构建 → 部署 → 健康检查）
+.github/workflows/ci.yml CI：后端测试、前端测试+构建、MySQL E2E
 ```
 
 ## 5. 架构不变量（违反即视为缺陷）
@@ -180,3 +191,69 @@ docs/                    spec / decisions / tasks
 
 `alice/alice123`（内网）、`bob/bob123`、`carol/carol123`（外网）、`approver/approver123`、`admin/admin123`。
 账号仅在 `sys_user` 为空时由 `DataSeeder` 创建，生产环境必须替换密码。
+
+## 11. 当前交付状态（2026-12-08 核实）
+
+- 版本：本地 `HEAD` 与 `origin/main` 均为 `dddc714`（在线预览与水印）；B1b 加密 `3a0af4a`、B2 扫描 `38099ea` 已提交并已推送。
+- 已交付：A 期传输体验（断点续传下载、批量/ZIP、同域秒传）、B1a 密级/留存、B1b 静态加密 + crypto-erase、B2 ClamAV/DLP、C 在线预览 + 客户端水印。
+- 验证基线：后端 111 项、前端 49 项、E2E 94 项断言全绿；jar 与 dist 构建通过；FE1/FE2 200、FE/BE `/api/auth/me` 401。详见 `docs/verification.md`。
+- 注意：任务背景中“下一步 B1b 加密”已过期——加密主体已实现并有测试覆盖；剩余是 KEK 轮换/备份/KMS 等运维待办（ADR 0009）。
+- 待确认（不要在报告中当作已完成）：Jenkins 最近构建是否对应 HEAD、4 节点产物是否同版本、NFS 双活读写、生产 KEK 是否已设置并备份。
+
+## 12. 构建 / 启动 / 验证速查
+
+| 目的 | 命令 | 预期 |
+|---|---|---|
+| 启动后端 | `start-backend.cmd`（读 `db-config.cmd`/`jdk-config.cmd`） | `:8080`，`/api/auth/me` 401 |
+| 启动前端 | `start-frontend.cmd` | `:5173`，`/api` 代理到 8080 |
+| 后端测试 | `scripts\test-backend.cmd` | 111 项通过（H2，无需 MySQL） |
+| 前端测试 | `npm --prefix frontend test` | 49 项通过 |
+| 后端构建 | `scripts\build-backend.cmd` | `backend/target/crossnet-transfer-1.0.0.jar` |
+| 前端构建 | `npm --prefix frontend run build` | `frontend/dist` |
+| E2E | `node scripts/e2e-test.mjs` | 94 项通过（需后端 + MySQL） |
+| 一键门禁 | `powershell -ExecutionPolicy Bypass -File scripts/verify-all.ps1` | 构建+单测+E2E |
+| 部署健康 | `bash deploy/healthcheck.sh` | FE `/`=200、FE/BE `/api/auth/me`=401 |
+
+端口/地址均可用环境变量覆盖（`SERVER_PORT`、`DB_*`、`STORAGE_ROOT`、`VITE_API_TARGET` 等）；不要把本机口令写进命令示例或文档。
+
+## 13. 部署与发布
+
+拓扑：用户 → nginx FE1 `.103` / FE2 `.104`（静态资源 + `/api` 反代）→ BE1 `.105:8080` / BE2 `.106:8080` → MySQL `.101:3306`；BE1 以 NFS 向 BE2 共享 `/opt/crossnet/storage`；Jenkins `.102` 轮询 GitHub 并发布 4 节点。详见 `docs/spec/deployment.md`。
+
+- 流水线：`Jenkinsfile`（`pollSCM('*/1 * * * *')`）→ 后端 `mvn package` → 前端 `npm ci && build` → `deploy/deploy-backend.sh`（scp jar + `systemctl restart crossnet-backend`）→ `deploy/deploy-frontend.sh`（scp dist + nginx reload）→ `deploy/healthcheck.sh`。
+- Jenkins 出站受限时 SCM 使用 ghfast 代理源；本机直连 GitHub 不通时推送走本地 SOCKS 代理（命令由操作者提供，不写入仓库）。
+- 后端配置经 systemd `Environment`/`EnvironmentFile` 注入；双活必须同一 `CRYPTO_KEK`，否则跨节点无法解密。
+- nginx：边缘 `proxy_set_header X-Forwarded-For $remote_addr;` 覆盖；SELinux 需 `setsebool -P httpd_can_network_connect 1`；大文件可对 `/api/` 关闭 `proxy_buffering`。
+- 发布脚本可手工执行；不得跳过 healthcheck。未验证发布结果前不要声称“已上线”。
+
+## 14. 生产注意（必须）
+
+1. **密钥与口令只走环境变量/密钥系统**：`JWT_SECRET`、`CRYPTO_KEK`、数据库口令、SMTP 口令、SSH 私钥。禁止写入仓库、日志、审计、DTO、管理端配置目录。
+2. **KEK 单点风险**：当前仅单 KEK，丢失即历史加密文件永久不可解；必须离线备份且与数据库备份分开保管；轮换前先迁移历史文件（ADR 0009）。`app.crypto.key-version` 只是记录，不等于支持多版本解密。
+3. **替换默认值**：演示账号、默认 `JWT_SECRET`、开发派生 KEK 均不得进生产；首次部署后确认 `sys_user` 与配置。
+4. **反代可信边界**：新增 LB/反代必须同步 `app.security.trusted-proxies`，并保证边缘覆盖 XFF，否则区域与下载限制可被绕过或全部失效。
+5. **存储与备份一致性**：双活依赖 NFS（单点）；加密文件、数据库中的 `wrapped_key`、KEK 备份必须成套归档，缺失任一环都不可恢复。crypto-erase 不保证备份/快照中的旧副本消失。
+6. **可选能力默认保守**：ClamAV 默认关闭（SKIPPED 不等于无毒），DLP 默认 WARN，可能误报；启用阻断前先评估业务影响。clamd 仅对 BE 本机/内网放行。
+7. **审计与隐私**：任何日志/审计/DTO/前端不得输出文件内容或 DLP 匹配原文；预览水印是客户端提示，不宣称防篡改/防截屏。
+8. **发布可回滚**：保留上一版本 jar/dist 与数据库迁移说明；破坏性 schema 变更必须先 ADR + 迁移方案（禁止只靠 `ddl-auto=update`）。
+9. **监控**：至少监控 `sys_job_log`（留存清理/超时/邮件重试）、磁盘与 NFS、`/api/auth/me` 健康、证书与时钟（下载令牌 10 分钟依赖 NTP）。
+
+## 15. AI-native 协作与文档索引
+
+协作闭环、人工介入点与边界见 `docs/AI_NATIVE.md`；本文件只保留硬约束。
+
+| 文档 | 用途 |
+|---|---|
+| `docs/AI_NATIVE.md` | 7 步闭环、工具链、人工介入点、产物、边界、交接模板 |
+| `docs/spec/P0.md` | 本期范围、10 个主场景、验收索引 |
+| `docs/spec/product.md` | 功能需求 FR-1..FR-40 与 AC-1..AC-33 |
+| `docs/spec/architecture.md` | 模块职责、时序、存储、安全 |
+| `docs/spec/api.md` | 接口契约与错误码 |
+| `docs/spec/data-model.md` | 实体、状态机、不变量 |
+| `docs/spec/testing.md` | 测试分层、基线、新增测试约定 |
+| `docs/spec/deployment.md` | 拓扑、Jenkins、NFS、XFF、KEK、clamd |
+| `docs/adr/` | 0006 区域/IP 通道、0007 批量/Range/ZIP/去重、0008 密级/留存、0009 加密待办 |
+| `docs/tasks/P0.md` | 任务表（模块/状态/验证）与出口条件 |
+| `docs/verification.md` | 最近一次实测命令、结果、未验证项 |
+
+报告纪律：只说“已运行并得到什么结果”，或“仅审阅/待确认”；测试数字必须来自实际输出；不得用“应该/大概”替代验证。

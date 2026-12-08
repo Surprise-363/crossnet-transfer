@@ -115,12 +115,17 @@ tools/          本地 Maven（gitignore）
 ## 文档索引
 
 - [产品规格](docs/spec/product.md)
+- [P0 范围与验收](docs/spec/P0.md)
 - [架构设计](docs/spec/architecture.md)
 - [API 契约](docs/spec/api.md)
 - [数据模型与状态机](docs/spec/data-model.md)
 - [测试策略](docs/spec/testing.md)
 - [部署与发布](docs/spec/deployment.md)
 - [AI 开发契约（AGENTS）](AGENTS.md)
+- [AI-native 开发闭环](docs/AI_NATIVE.md)
+- [架构决策记录（ADR）](docs/adr/README.md)
+- [任务表](docs/tasks/P0.md)
+- [验证记录](docs/verification.md)
 
 ## 配置要点
 
