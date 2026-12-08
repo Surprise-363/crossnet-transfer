@@ -355,9 +355,15 @@ public class TaskService {
                 task.setQuarantinePath(payload.toString());
                 task.setDetectedMimeType(source.getDetectedMimeType());
                 task.setDedupSourceTaskId(source.getId());
+                // 源任务加密时复制密文与密钥元数据（不再重新加密）；明文历史任务保持明文复制。
+                task.setEncrypted(source.isEncrypted());
+                task.setEncryptionIv(source.isEncrypted() ? source.getEncryptionIv() : null);
+                task.setWrappedKey(source.isEncrypted() ? source.getWrappedKey() : null);
+                task.setKeyVersion(source.isEncrypted() ? source.getKeyVersion() : 1);
                 taskRepository.save(task);
                 auditService.record("秒传", "TASK", task.getId(), task.getTaskNo() + " 命中已摆渡文件，复用任务 "
-                        + source.getTaskNo() + "（SHA-256=" + task.getFileSha256() + "），跳过上传");
+                        + source.getTaskNo() + "（SHA-256=" + task.getFileSha256() + "），跳过上传"
+                        + (source.isEncrypted() ? "（复制密文）" : ""));
                 taskEventService.recordCurrent(task, "DEDUP",
                         "同安全域秒传：复用任务 " + source.getTaskNo() + " 的已摆渡文件，跳过上传");
                 return;
@@ -430,7 +436,7 @@ public class TaskService {
         }
         task.setDownloadCount(task.getDownloadCount() + 1);
         taskRepository.save(task);
-        return new DownloadFileDto(path, task.getFileName(), task.getFileSize());
+        return downloadFile(task, path);
     }
 
     /** 批次审批用：当前用户是否可审该子任务（与 canApprove 判定一致）。 */
@@ -750,7 +756,7 @@ public class TaskService {
         auditService.record("下载文件", "TASK", task.getId(),
                 task.getTaskNo() + " 下载 " + task.getFileName()
                         + "（第 " + task.getDownloadCount() + " 次）");
-        return new DownloadFileDto(Path.of(task.getReleasedPath()), task.getFileName(), task.getFileSize());
+        return downloadFile(task, Path.of(task.getReleasedPath()));
     }
 
     /**
@@ -804,7 +810,13 @@ public class TaskService {
         if (!Files.isRegularFile(path)) {
             throw new ApiException(HttpStatus.NOT_FOUND, "文件不存在或已被清理");
         }
-        return new DownloadFileDto(path, task.getFileName(), task.getFileSize());
+        return downloadFile(task, path);
+    }
+
+    /** 下载源：明文任务由调用方直接读文件；加密任务附带 IV 与包裹 DEK，由 CryptoService 解密流读取。 */
+    private DownloadFileDto downloadFile(TransferTask task, Path path) {
+        return new DownloadFileDto(path, task.getFileName(), task.getFileSize(),
+                task.isEncrypted(), task.getEncryptionIv(), task.getWrappedKey());
     }
 
     /** 下载前置校验（旧下载与 start 共用）：接收人/管理员、已摆渡、目标区域 IP、有效期/次数、文件存在。 */
@@ -1004,7 +1016,8 @@ public class TaskService {
                 task.getDedupSourceTaskId() != null,
                 task.getSecurityLevelCode(),
                 securityLevelService.levelName(task.getSecurityLevelCode()),
-                task.getPurgedAt());
+                task.getPurgedAt(),
+                task.isEncrypted());
     }
 
     /** 任务存的是区域 code 快照，展示名按当前区域配置解析；区域已删除时回退为 code。 */

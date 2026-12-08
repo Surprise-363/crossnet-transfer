@@ -56,6 +56,10 @@ erDiagram
     bigint dedup_source_task_id "可空，秒传来源"
     varchar security_level_code "密级 code 快照，可空"
     datetime purged_at "留存清理时间，可空"
+    boolean encrypted "是否 AES-256-GCM 密文存储，默认 false"
+    varchar encryption_iv "文件 IV（Base64 12 字节），加密任务必填"
+    varchar wrapped_key "Base64(wrapIv||wrappedDek)，清空即 crypto-erase"
+    int key_version "加密密钥版本，默认 1"
   }
   SECURITY_LEVEL {
     bigint id PK
@@ -149,6 +153,7 @@ erDiagram
 - `security_level(code UK, name, sort_order, description, retention_days, secure_delete, default_flow_code, enabled, builtin)`：数据密级；内置种子 A 公开(30)/B 内部(90)/C 秘密(180)/D 机密(365)，builtin=true、enabled=true、default_flow_code 为空。默认密级由 `app.security.default-level`（默认 B）决定。
 - `transfer_task.security_level_code`：创建时密级 code 快照（无外键，密级改名/停用不影响历史任务，展示名回退 code）；`transfer_batch.security_level_code` 为批次密级，子任务继承。
 - `transfer_task.purged_at`：留存到期物理清理时间；非空表示 released 文件已删除且禁止下载。
+- `transfer_task.encrypted / encryption_iv / wrapped_key / key_version`：B1b 静态加密元数据。`encrypted=true` 表示磁盘上为 AES-256-GCM 密文；`wrapped_key=Base64(wrapIv(12)||wrappedDek(48))` 由 KEK 包裹，**落库的是包裹后的 DEK，不是 KEK/明文 DEK**；清理时先删文件再清空 `encryption_iv/wrapped_key` 实现 crypto-erase。
 - 枚举 Role/NetworkZone 已删除，鉴权改权限点（PermissionCodes）。
 
 - `chunk_record` 唯一键 `(task_id, chunk_index)`。
@@ -208,7 +213,9 @@ stateDiagram-v2
 18. 下载计数：`POST /tasks/{id}/download/start` 与旧 `GET /download` 各 +1；Range `download/content` 不计数。
 19. 密级：任务/批次只保存 `security_level_code` 快照；创建时未指定则取系统默认密级且必须存在并启用；批量子任务密级一律继承批次（不重新解析）。
 20. 有效期：显式 `expireDays` 优先（0=无到期）；未传时取密级 `retention_days`（>0 才设置 `expire_at`，0 表示永久不自动清理）。
-21. 清理：`purged_at` 非空的任务 `released_path` 必须为空且文件已删除；`TRANSFERRED/RECEIVED` 且 `expire_at<=now` 且未清理才进入清理候选；清理后下载 403、`permissions.canDownload=false`。B1a 为普通删除，`secure_delete` 仅记录标志。
+21. 清理：`purged_at` 非空的任务 `released_path` 必须为空且文件已删除；`TRANSFERRED/RECEIVED` 且 `expire_at<=now` 且未清理才进入清理候选；清理后下载 403、`permissions.canDownload=false`。
+22. 加密：新上传在 SHA-256/Tika 通过后必须落盘为密文（`encrypted=true` 且 `encryption_iv/wrapped_key` 非空），明文 `payload.bin` 必须删除；`encrypted=true` 的任务下载/批量 ZIP 必须经 `CryptoService` 解密流。
+23. 清理语义：加密任务删除密文并清空 `encryption_iv/wrapped_key`（crypto-erase，`encrypted` 保留为历史标记）；历史明文任务仅当密级 `secure_delete=true` 时随机覆写后删除（legacy overwrite，非物理擦除）。清理后不得再解密或下载。
 
 ## 5. 索引与容量
 

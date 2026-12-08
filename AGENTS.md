@@ -73,7 +73,7 @@ backend/                 Spring Boot 后端
     entity/              JPA 实体与枚举（含 SecurityLevel）
     repository/          Spring Data JPA
     security/            JWT、CustomUserDetails、CurrentUser、IpUtil（CIDR）、ClientIpResolver（可信代理/XFF）
-    service/             Task/Upload/Batch/Storage/User/Audit/FileTypeGuard/DownloadPolicy/Stats/Notification/ApprovalTimeout/Mail/TaskEvent/SecurityLevel/RetentionCleanup
+    service/             Task/Upload/Batch/Storage/User/Audit/FileTypeGuard/DownloadPolicy/Stats/Notification/ApprovalTimeout/Mail/TaskEvent/SecurityLevel/RetentionCleanup/Crypto
   src/test/java/         后端单元测试 + MockMvc 集成测试（H2）
   src/test/resources/    application-test.yml（H2 MySQL 模式）
 frontend/                Vue 3 前端
@@ -114,7 +114,8 @@ docs/                    spec / decisions / tasks
 21. 秒传仅限同一 sender/receiver/sender_zone/receiver_zone 且 `file_sha256` 相同、源任务 `status∈{TRANSFERRED,RECEIVED}` 且 released 文件存在；禁止跨用户/跨区域命中（防内容探测）；复制失败必须回退正常上传且不影响批次创建。
 22. 下载计数只在 `POST /tasks/{id}/download/start` 时 +1（旧 `GET /download` 保持兼容也 +1）；`GET /download/content` 的 Range 分段请求不得重复计数；下载令牌绑定 taskId+userId、10 分钟有效、不可当作登录令牌。
 23. 密级：`TransferTask`/`TransferBatch` 只保存 `securityLevelCode` 快照（密级改名/停用不影响历史任务，展示名回退 code）。创建未指定密级时取 `ConfigService app.security.default-level`（默认 B），必须存在且启用；批量子任务一律继承批次密级（不重新解析）。审批流选择顺序：请求 `flowCode` → 密级 `defaultFlowCode` → `app.approval.default-flow`；显式/密级指定必须存在且启用。
-24. 有效期与留存清理：请求 `expireDays` 优先（0=无到期），否则按密级 `retentionDays`（0=永久）；只有 `status∈{TRANSFERRED,RECEIVED}`、`expireAt<=now`、`purgedAt` 为空的到期任务可被 `retention-cleanup` 清理。清理须：删除 released 文件 → `releasedPath=null` → `purgedAt=now` → 写 `RETENTION_PURGED` 事件与“留存清理”审计；清理后下载（含 download/start 与令牌内容）返回 403 且 `permissions.canDownload=false`。B1a 为普通删除，`secureDelete` 仅记录标志，禁止宣称已安全擦除。
+24. 有效期与留存清理：请求 `expireDays` 优先（0=无到期），否则按密级 `retentionDays`（0=永久）；只有 `status∈{TRANSFERRED,RECEIVED}`、`expireAt<=now`、`purgedAt` 为空的到期任务可被 `retention-cleanup` 清理。清理须：删除 released 文件 → `releasedPath=null` → `purgedAt=now` → 写 `RETENTION_PURGED` 事件与“留存清理”审计；清理后下载（含 download/start 与令牌内容）返回 403 且 `permissions.canDownload=false`。加密任务删除密文并清空 `encryptionIv/wrappedKey`（crypto-erase）；历史明文任务仅在 `secureDelete` 密级下随机覆写后删除（legacy overwrite），不得宣称物理擦除。
+25. 静态加密（B1b）：新上传在 SHA-256/Tika 通过后必须由 `CryptoService` 以 AES-256-GCM 加密（每文件随机 DEK + 文件 IV），明文 `payload.bin` 必须删除；`encrypted=true` 且 `encryptionIv/wrappedKey` 非空。KEK 只经环境变量 `app.crypto.kek` 注入，禁止落库、写日志、进配置目录或任何 DTO；`wrappedKey` 仅存 KEK 包裹后的 DEK。所有下载路径（旧 GET、令牌 Range、批量 ZIP）必须经解密流；Range 从头解密并丢弃 skip 字节，`Content-Length` 用明文 `fileSize`。旧密钥/元数据不得跨文件复用，秒传复制密文时同步复制加密元数据。
 
 ## 6. 编码规范
 
@@ -141,7 +142,11 @@ docs/                    spec / decisions / tasks
 - 流式响应（`StreamingResponseBody`：Range 下载、批量 ZIP）会以 ASYNC 派发再次经过过滤器链，`JwtAuthFilter.shouldNotFilterAsyncDispatch()` 必须为 false，否则异步线程没有 SecurityContext 导致 403。
 - 批量 ZIP 在服务端一次 `prepareZip` 事务内完成校验与计数，浏览器端整体缓冲（不支持 Range 与续传）；大文件批量下载受前端内存限制。
 - 前端断点续传下载只在同一页面会话内保留分块与哈希状态；刷新页面后 localStorage 仅用于提示，实际会从头下载。
-- 到期清理（B1a）是普通删除（`unlink`），`secure_delete` 只是标志；不得在 UI/文档声称已安全擦除（安全擦除随 B1b 加密存储实现）。
+- 到期清理（B1b 起）：加密任务销毁密钥（清空 `wrapped_key/encryption_iv`）即 crypto-erase；历史明文任务随机覆写只是 legacy overwrite，不是物理安全擦除。`encrypted=true` 但 `wrapped_key` 为空表示已 crypto-erase，禁止尝试解密。
+- 加密实现细节：GCM 单帧解密必须整体缓冲，因此密文容器按 1MiB 分帧（帧 nonce 由文件 IV 与帧序号推导，AAD 绑定 header+帧序号）；Range 需要从文件头逐帧解密并丢弃 skip 字节，不能随机访问密文偏移。
+- `app.crypto.kek` 仅环境变量：不要把它注册进 `ConfigService` 已知配置（否则会出现在管理端目录并可能被写入 `sys_config`）；测试 profile 默认关闭加密，加密测试需 `@DynamicPropertySource` 显式开启。
+- 旧整文件 `GET /download` 对明文仍返回 `FileSystemResource`（既有测试同步读取）；加密任务改为控制器直接向 `HttpServletResponse` 写出解密流。若改成 `ResponseEntity<StreamingResponseBody>`，明文路径会变成异步派发，破坏既有同步测试断言。
+- 加密任务的 `quarantinePath/releasedPath` 均指向密文文件，摆渡使用 `StorageService.quarantineFilePath(task)`（不能假设 `payload.bin`）；秒传时 `copyIntoQuarantine` 复制密文并复制 `encrypted/encryptionIv/wrappedKey/keyVersion`。
 - `expire_at` 语义已变更：未传 `expireDays` 时取密级留存天数，`app.transfer.default-expire-days` 仅保留兼容不再参与创建；测试 profile 默认密级 B 留存 90 天。
 - 默认密级（`app.security.default-level`，默认 B）不允许停用/删除；修改该配置前先确认存在启用的替代密级，否则创建任务会 400。
 - 留存清理必须走 `JobScheduler` 注册表（handler code=`retention-cleanup`），且按任务独立事务，单个失败只记日志不中断其它任务；清理后不要复用 released 路径。

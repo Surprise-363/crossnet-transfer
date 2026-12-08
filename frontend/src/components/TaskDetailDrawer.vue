@@ -402,6 +402,15 @@ async function submitDelegate() {
               </span>
             </div>
             <div class="detail-item">
+              <span class="label">静态加密</span>
+              <span class="value">
+                <el-tag v-if="task.encrypted" type="success" size="small" effect="plain">
+                  AES-256-GCM（密钥已托管）
+                </el-tag>
+                <el-tag v-else type="info" size="small" effect="plain">历史明文文件</el-tag>
+              </span>
+            </div>
+            <div class="detail-item">
               <span class="label">病毒扫描</span>
               <span class="value"><el-tag type="info" size="small" effect="plain">未接入</el-tag></span>
             </div>

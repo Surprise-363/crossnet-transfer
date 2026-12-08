@@ -59,6 +59,12 @@ app:
     retry:
       max-attempts: ${MAIL_RETRY_MAX_ATTEMPTS:3}
       interval-ms: ${MAIL_RETRY_INTERVAL_MS:60000}
+  crypto:
+    # 新上传文件静态加密（AES-256-GCM）。生产必须显式设置 CRYPTO_KEK，丢失 KEK 将无法解密历史文件。
+    enabled: ${CRYPTO_ENABLED:true}
+    # Base64 编码的 32 字节 KEK；不落库、不进入管理端配置目录。
+    kek: ${CRYPTO_KEK:}
+    key-version: ${CRYPTO_KEY_VERSION:1}
   approval:
     timeout-hours: ${APPROVAL_TIMEOUT_HOURS:48}
     reminder-interval-hours: ${APPROVAL_REMINDER_HOURS:24}

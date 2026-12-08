@@ -8,6 +8,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
 
@@ -15,7 +16,8 @@ import java.util.List;
  * 留存清理：把已过有效期（到期时间由密级留存天数或显式有效期决定）的已摆渡/已接收任务
  * 的接收区文件物理删除，并标记 purgedAt。
  *
- * B1a 仅做普通删除：secureDelete 标志已落库但不改变删除方式，待 B1b 加密存储后升级为安全擦除。
+ * B1b 起：加密任务删除密文并清空 encryptionIv/wrappedKey（销毁密钥即 crypto-erase，密文不可再解出）；
+ * 历史明文任务若密级 secureDelete=true，尽力用随机字节覆盖后删除（legacy overwrite，非物理擦除）。
  * 单个任务失败只记录日志，不中断其余任务。
  */
 @Service
@@ -33,15 +35,18 @@ public class RetentionCleanupService {
     private final StorageService storageService;
     private final TaskEventService taskEventService;
     private final AuditService auditService;
+    private final SecurityLevelService securityLevelService;
 
     public RetentionCleanupService(TransferTaskRepository taskRepository,
                                    StorageService storageService,
                                    TaskEventService taskEventService,
-                                   AuditService auditService) {
+                                   AuditService auditService,
+                                   SecurityLevelService securityLevelService) {
         this.taskRepository = taskRepository;
         this.storageService = storageService;
         this.taskEventService = taskEventService;
         this.auditService = auditService;
+        this.securityLevelService = securityLevelService;
     }
 
     /** 一次扫描结果：候选数、成功清理数、失败数。 */
@@ -73,8 +78,8 @@ public class RetentionCleanupService {
     }
 
     /**
-     * 清理单个任务（独立事务）：删除 released 文件、清空 releasedPath、置 purgedAt，写事件与审计。
-     * 返回 true 表示本次确实完成清理。
+     * 清理单个任务（独立事务）：删除接收区文件、销毁密钥或覆写明文、清空 releasedPath、置 purgedAt，
+     * 写事件与审计。返回 true 表示本次确实完成清理。
      */
     @Transactional
     public boolean purgeOne(Long taskId) {
@@ -88,15 +93,33 @@ public class RetentionCleanupService {
         if (task.getExpireAt() == null || task.getExpireAt().isAfter(Instant.now())) {
             return false;
         }
-        storageService.deleteReleased(taskId);
+        String mode;
+        if (task.isEncrypted()) {
+            // crypto-erase：删除密文并销毁包裹后的 DEK/IV，保留 encrypted 标记表示曾是密文存储。
+            storageService.deleteReleased(taskId);
+            task.setEncryptionIv(null);
+            task.setWrappedKey(null);
+            mode = "已销毁文件密钥并删除密文（crypto-erase）";
+        } else {
+            String releasedPath = task.getReleasedPath();
+            boolean overwrite = securityLevelService.isSecureDelete(task.getSecurityLevelCode());
+            if (overwrite && releasedPath != null) {
+                storageService.overwriteAndDelete(Path.of(releasedPath));
+                storageService.deleteReleased(taskId);
+                mode = "历史明文文件已覆盖随机字节后删除（legacy overwrite，非物理擦除）";
+            } else {
+                storageService.deleteReleased(taskId);
+                mode = "已按留存策略清理接收区文件（普通删除）";
+            }
+        }
         task.setReleasedPath(null);
         task.setPurgedAt(Instant.now());
         taskRepository.save(task);
-        taskEventService.record(task, EVENT_PURGED, "system",
-                "有效期届满，已按留存策略清理接收区文件（普通删除）");
+        taskEventService.record(task, EVENT_PURGED, "system", "有效期届满，" + mode);
         auditService.recordAnonymous("system", AUDIT_ACTION,
                 "清理任务 " + task.getTaskNo() + "「" + task.getFileName() + "」，密级 "
-                        + task.getSecurityLevelCode() + "，到期时间 " + task.getExpireAt());
+                        + task.getSecurityLevelCode() + "，到期时间 " + task.getExpireAt()
+                        + "；" + mode);
         return true;
     }
 }

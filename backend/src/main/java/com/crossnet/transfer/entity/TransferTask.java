@@ -98,6 +98,22 @@ public class TransferTask {
     @Column(length = 500)
     private String releasedPath;
 
+    /** 文件是否以 AES-256-GCM 密文落盘；历史明文任务为 false。 */
+    @Column(nullable = false)
+    private boolean encrypted = false;
+
+    /** 文件 IV（Base64，12 字节）；仅加密任务有值。 */
+    @Column(length = 64)
+    private String encryptionIv;
+
+    /** KEK 包裹后的 DEK（Base64(wrapIv||wrappedDek)）；清空即 crypto-erase。 */
+    @Column(length = 128)
+    private String wrappedKey;
+
+    /** 加密时使用的密钥版本（当前仅单 KEK，保留用于未来轮换）。 */
+    @Column(nullable = false)
+    private int keyVersion = 1;
+
     /** 所属批量父任务；可空（普通单文件任务）。不级联删除，批次删除不影响子任务。 */
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "batch_id")
@@ -339,6 +355,38 @@ public class TransferTask {
 
     public void setReleasedPath(String releasedPath) {
         this.releasedPath = releasedPath;
+    }
+
+    public boolean isEncrypted() {
+        return encrypted;
+    }
+
+    public void setEncrypted(boolean encrypted) {
+        this.encrypted = encrypted;
+    }
+
+    public String getEncryptionIv() {
+        return encryptionIv;
+    }
+
+    public void setEncryptionIv(String encryptionIv) {
+        this.encryptionIv = encryptionIv;
+    }
+
+    public String getWrappedKey() {
+        return wrappedKey;
+    }
+
+    public void setWrappedKey(String wrappedKey) {
+        this.wrappedKey = wrappedKey;
+    }
+
+    public int getKeyVersion() {
+        return keyVersion;
+    }
+
+    public void setKeyVersion(int keyVersion) {
+        this.keyVersion = keyVersion;
     }
 
     public User getReviewer() {

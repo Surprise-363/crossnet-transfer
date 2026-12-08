@@ -41,6 +41,13 @@ public class ConfigService {
     public static final String SECURITY_DEFAULT_LEVEL = "app.security.default-level";
     public static final String NOTIFY_RETRY_MAX_ATTEMPTS = "app.notify.retry.max-attempts";
     public static final String NOTIFY_RETRY_INTERVAL_MS = "app.notify.retry.interval-ms";
+    public static final String CRYPTO_ENABLED = "app.crypto.enabled";
+    public static final String CRYPTO_KEY_VERSION = "app.crypto.key-version";
+    /**
+     * KEK 只从环境变量读取，不注册进管理端目录、不落库；此常量仅作文档与测试引用。
+     * 生产必须显式设置；未设置时 CryptoService 使用由 JWT secret 派生的开发默认 KEK。
+     */
+    public static final String CRYPTO_KEK = "app.crypto.kek";
 
     private enum ValueType { STRING, INT, BOOLEAN }
 
@@ -96,6 +103,12 @@ public class ConfigService {
     @Value("${app.notify.retry.interval-ms:60000}")
     private int notifyRetryIntervalMs;
 
+    @Value("${app.crypto.enabled:true}")
+    private boolean cryptoEnabled;
+
+    @Value("${app.crypto.key-version:1}")
+    private int cryptoKeyVersion;
+
     public ConfigService(SysConfigRepository configRepository, AuditService auditService) {
         this.configRepository = configRepository;
         this.auditService = auditService;
@@ -117,6 +130,8 @@ public class ConfigService {
         register(SECURITY_DEFAULT_LEVEL, "security", "默认数据密级编码（创建任务未指定时使用）", ValueType.STRING, securityDefaultLevel);
         register(NOTIFY_RETRY_MAX_ATTEMPTS, "notify", "邮件发送失败重试次数", ValueType.INT, String.valueOf(notifyRetryMaxAttempts));
         register(NOTIFY_RETRY_INTERVAL_MS, "notify", "邮件发送失败重试间隔（毫秒）", ValueType.INT, String.valueOf(notifyRetryIntervalMs));
+        register(CRYPTO_ENABLED, "crypto", "是否对新上传文件启用静态加密（AES-256-GCM）", ValueType.BOOLEAN, String.valueOf(cryptoEnabled));
+        register(CRYPTO_KEY_VERSION, "crypto", "文件加密密钥版本（随文件记录，KEK 通过环境变量 app.crypto.kek 配置）", ValueType.INT, String.valueOf(cryptoKeyVersion));
         reload();
     }
 

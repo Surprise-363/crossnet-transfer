@@ -38,6 +38,10 @@ app:
   jobs:
     scan-interval-ms: 3600000
     initial-delay-ms: 3600000
+  # 既有集成测试默认走明文兼容路径；加密存储由 CryptoStorageIntegrationTest 显式开启验证。
+  crypto:
+    enabled: false
+    key-version: 1
   cors:
     allowed-origins: http://localhost:5173
 

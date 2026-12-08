@@ -71,8 +71,9 @@ public class BatchService {
         this.securityLevelService = securityLevelService;
     }
 
-    /** ZIP 打包计划：条目为 (物理路径, ZIP 内文件名)，控制器负责流式输出。 */
-    public record ZipEntrySource(Path path, String entryName, long size) {
+    /** ZIP 打包计划：条目为 (物理路径, ZIP 内文件名, 明文大小, 解密元数据)，控制器负责流式输出。 */
+    public record ZipEntrySource(Path path, String entryName, long size,
+                                 boolean encrypted, String encryptionIv, String wrappedKey) {
     }
 
     public record BatchZipPlan(String zipFileName, String batchNo, List<ZipEntrySource> entries) {
@@ -277,7 +278,8 @@ public class BatchService {
         List<ZipEntrySource> entries = new ArrayList<>();
         for (TransferTask child : children) {
             DownloadFileDto file = taskService.prepareChildDownload(child);
-            entries.add(new ZipEntrySource(file.path(), uniqueEntryName(file.fileName(), usedNames), file.size()));
+            entries.add(new ZipEntrySource(file.path(), uniqueEntryName(file.fileName(), usedNames), file.size(),
+                    file.encrypted(), file.encryptionIv(), file.wrappedKey()));
         }
         auditService.record("批量下载", "BATCH", batch.getId(),
                 batch.getBatchNo() + " 打包下载 " + entries.size() + " 个文件");

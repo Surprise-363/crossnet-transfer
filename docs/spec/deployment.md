@@ -29,6 +29,12 @@ Jenkins 192.168.113.102:8080  --轮询 GitHub--> 构建 --> ssh/scp 部署 FE1/F
 - **共享存储**：双活后端不能各用本地磁盘，否则跨节点下载找不到文件。BE1 export `/opt/crossnet/storage`(rw,sync,no_root_squash) 给 .106；BE2 fstab `_netdev` 挂载。同安全域秒传依赖 released 文件在共享存储上可读，跨节点复制走同一 NFS 路径。
 - **流式下载**：断点续传（`/api/tasks/{id}/download/content` 206 分段）与批量 ZIP 为流式响应，`Range/Content-Range/Accept-Ranges` 由 nginx 默认透传；如大文件下载希望减少 nginx 磁盘缓冲，可在 `/api/` 反代处加 `proxy_buffering off;`（只影响吞吐体验，不改变行为）。下载令牌 10 分钟有效，与后端时钟需保持同步（NTP）。
 - 后端 systemd：`crossnet-backend.service`，Environment 注入 DB/端口/STORAGE_ROOT；`Restart=on-failure`。
+- **静态加密 KEK（B1b）**：生产必须在 BE1/BE2 的 systemd Environment（或 EnvironmentFile）设置 `CRYPTO_KEK=<Base64 32 字节>`（application 属性 `app.crypto.kek`）。KEK 不落库、不进管理端配置目录；两台后端必须配置**同一 KEK**，否则 A 节点加密的文件 B 节点无法解密（共享存储 + 双活）。
+  - KEK 生成示例：`openssl rand -base64 32`。
+  - **备份警告**：KEK 是解密历史文件的唯一凭据。丢失/覆盖 KEK 将导致全部加密文件永久不可恢复；请离线备份并与数据库备份分离保管。
+  - **轮换警告**：当前仅支持单 KEK；`app.crypto.key-version` 只随文件记录，不支持用旧 KEK 解密历史文件。轮换前必须先离线解密/迁移历史文件（或等待后续多版本 KEK 支持），否则历史文件不可读。
+  - 未设置 KEK 时后端使用 `SHA-256(JWT secret + ":crypto-kek")` 派生的开发默认 KEK 并打印 WARN；生产禁止依赖该模式，因为更换 JWT secret 会使历史文件不可解密。
+- 加密开启（`app.crypto.enabled=true`，默认）时新上传立即加密，指纹/下载 SHA-256 仍以明文计算；`storage/quarantine` 与 `released` 中只保留密文（秒传复制密文）。
 - 防火墙：FE 80、BE 8080、BE1 nfs/mountd/rpc-bind。
 - SSH 部署免密：root + 宿主机 id_ed25519；Jenkins 凭据 id `crossnet-ssh-key`。
 

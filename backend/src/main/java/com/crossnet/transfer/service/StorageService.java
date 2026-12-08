@@ -57,6 +57,19 @@ public class StorageService {
         return quarantineDir(taskId).resolve("payload.bin");
     }
 
+    /** 加密任务合片后的密文文件（明文 payload.bin 在加密成功后删除）。 */
+    public Path encryptedPayloadPath(Long taskId) {
+        return quarantineDir(taskId).resolve("payload.enc");
+    }
+
+    /** 任务当前隔离区文件（加密任务为 payload.enc，明文/秒传为 payload.bin）；用于摆渡复制。 */
+    public Path quarantineFilePath(TransferTask task) {
+        if (task.getQuarantinePath() != null && !task.getQuarantinePath().isBlank()) {
+            return Path.of(task.getQuarantinePath());
+        }
+        return payloadPath(task.getId());
+    }
+
     public Path releasedPath(Long taskId, String fileName) {
         return root.resolve("released").resolve(String.valueOf(taskId)).resolve(safeFileName(fileName));
     }
@@ -125,7 +138,7 @@ public class StorageService {
     }
 
     public Path releaseTask(TransferTask task) {
-        Path source = payloadPath(task.getId());
+        Path source = quarantineFilePath(task);
         if (!Files.isRegularFile(source)) {
             throw ApiException.badRequest("文件尚未完成上传，无法摆渡");
         }
@@ -170,7 +183,38 @@ public class StorageService {
 
     public void deletePayload(Long taskId) {
         deleteQuietly(payloadPath(taskId));
+        deleteQuietly(encryptedPayloadPath(taskId));
         deleteQuietly(quarantineDir(taskId).resolve("payload.bin.tmp"));
+    }
+
+    /**
+     * 历史明文文件的“尽力而为”安全擦除：用随机字节覆盖原文件内容后删除（B1b legacy overwrite）。
+     * 只对普通文件生效；底层磁盘/文件系统不保证物理擦除，绝不能等同于 crypto-erase。
+     */
+    public void overwriteAndDelete(Path file) {
+        if (file == null || !Files.isRegularFile(file)) {
+            return;
+        }
+        java.security.SecureRandom random = new java.security.SecureRandom();
+        try (java.nio.channels.FileChannel channel =
+                     java.nio.channels.FileChannel.open(file, java.nio.file.StandardOpenOption.WRITE)) {
+            long size = channel.size();
+            byte[] buffer = new byte[64 * 1024];
+            long remaining = size;
+            while (remaining > 0) {
+                random.nextBytes(buffer);
+                int length = (int) Math.min(buffer.length, remaining);
+                java.nio.ByteBuffer wrapped = java.nio.ByteBuffer.wrap(buffer, 0, length);
+                while (wrapped.hasRemaining()) {
+                    channel.write(wrapped);
+                }
+                remaining -= length;
+            }
+            channel.force(true);
+        } catch (IOException ignored) {
+            // 覆盖失败不影响后续删除，保持“尽力而为”。
+        }
+        deleteQuietly(file);
     }
 
     public void deleteQuarantine(Long taskId) {

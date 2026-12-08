@@ -6,6 +6,7 @@ import com.crossnet.transfer.dto.ApprovalRequest;
 import com.crossnet.transfer.dto.BatchCreateRequest;
 import com.crossnet.transfer.dto.BatchDto;
 import com.crossnet.transfer.service.BatchService;
+import com.crossnet.transfer.service.CryptoService;
 import jakarta.validation.Valid;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
@@ -20,6 +21,9 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
 
+import java.io.BufferedInputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.zip.ZipEntry;
@@ -34,9 +38,11 @@ import java.util.zip.ZipOutputStream;
 public class BatchController {
 
     private final BatchService batchService;
+    private final CryptoService cryptoService;
 
-    public BatchController(BatchService batchService) {
+    public BatchController(BatchService batchService, CryptoService cryptoService) {
         this.batchService = batchService;
+        this.cryptoService = cryptoService;
     }
 
     @PostMapping
@@ -80,16 +86,23 @@ public class BatchController {
     }
 
     /**
-     * ZIP 流式打包下载：文件名去重且保留中文；逐子任务校验并计数；不支持 Range/续传。
+     * ZIP 流式打包下载：文件名去重且保留中文；逐子任务校验并计数；加密子任务在服务端解密后写入 ZIP。
+     * 不支持 Range/续传。
      */
     @GetMapping("/{id}/download")
     public ResponseEntity<StreamingResponseBody> download(@PathVariable Long id) {
         BatchService.BatchZipPlan plan = batchService.prepareZip(id);
         StreamingResponseBody body = outputStream -> {
             try (ZipOutputStream zip = new ZipOutputStream(outputStream, StandardCharsets.UTF_8)) {
+                byte[] buffer = new byte[64 * 1024];
                 for (BatchService.ZipEntrySource entry : plan.entries()) {
                     zip.putNextEntry(new ZipEntry(entry.entryName()));
-                    Files.copy(entry.path(), zip);
+                    try (InputStream in = openStream(entry)) {
+                        int read;
+                        while ((read = in.read(buffer)) >= 0) {
+                            zip.write(buffer, 0, read);
+                        }
+                    }
                     zip.closeEntry();
                 }
                 zip.finish();
@@ -104,5 +117,12 @@ public class BatchController {
                 .header(HttpHeaders.ACCEPT_RANGES, "none")
                 .contentType(MediaType.parseMediaType("application/zip"))
                 .body(body);
+    }
+
+    private InputStream openStream(BatchService.ZipEntrySource entry) throws IOException {
+        if (entry.encrypted()) {
+            return cryptoService.openDecryptedStream(entry.path(), entry.wrappedKey(), entry.encryptionIv(), 0);
+        }
+        return new BufferedInputStream(Files.newInputStream(entry.path()));
     }
 }

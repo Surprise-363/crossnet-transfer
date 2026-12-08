@@ -70,6 +70,7 @@
 - FR-35 同安全域秒传：批量创建时若存在同一发送人/接收人/源区域/目标区域且 SHA-256 相同、已摆渡且文件存在的任务，子任务直接标记上传完成并复用该文件，记录来源任务并审计“秒传”；跨用户或跨区域不启用，失败自动回退正常上传。
 - FR-36 数据密级：密级数据库化（内置 A 公开 30 天 / B 内部 90 天 / C 秘密 180 天 / D 机密 365 天，可自定义），包含留存天数、安全擦除标志、默认审批流、启停与排序。创建任务/批量可指定密级，未指定用系统默认密级（`app.security.default-level`，默认 B）；任务与批次保存密级 code 快照，批量子任务继承批次密级。审批流选择顺序：创建请求 flowCode → 密级默认流程 → 系统默认流程。管理端提供密级 CRUD（内置或被引用不可删除）。
 - FR-37 留存到期清理：任务有效期优先取显式 `expireDays`，否则按密级留存天数（0 表示永久）；到期后由定时任务 `retention-cleanup`（默认每日）删除已摆渡/已接收任务的接收区文件、清空 releasedPath 并置 `purgedAt`，写任务事件与审计；清理后下载返回 403「文件已按留存策略清理」，`permissions.canDownload` 同步为 false。
+- FR-38 文件静态加密与安全擦除（B1b）：新上传在 SHA-256/Tika 校验通过后以 AES-256-GCM 加密落盘（每文件随机 DEK，DEK 由 KEK 包裹后存库，KEK 仅环境变量 `app.crypto.kek`）；任务/批次详情展示加密状态，下载（含 Range 与批量 ZIP）由服务端透明解密，`fileSize`/SHA-256 仍按明文。到期清理对加密任务删除密文并销毁包裹后的 DEK/IV（crypto-erase）；历史明文任务在 `secureDelete` 密级下随机覆写后删除（legacy overwrite）。`app.crypto.enabled=false` 时新上传回退明文兼容路径。
 
 ## 5. 非功能需求
 
@@ -111,6 +112,7 @@
 - AC-28 秒传：同哈希第二批的子任务 `uploadStatus=COMPLETED`、`dedup=true` 且无分片记录；审批摆渡后下载内容 SHA 与原文件一致。
 - AC-29 密级：`GET /api/security-levels` 返回 A-D（含留存天数）；创建任务不传密级得到 B/内部，传 A 得到 A/公开且到期时间约 30 天后；显式 `expireDays` 覆盖留存天数；密级默认审批流在未显式指定流程时生效；停用/不存在的密级创建返回 400；管理端密级 CRUD 生效，内置密级与已被任务引用的密级不可删除，非管理员返回 403。
 - AC-30 留存清理：将已接收任务 `expireAt` 置为过去后执行 `retention-cleanup`，接收区文件被删除、`releasedPath` 清空、`purgedAt` 置位，任务事件含 `RETENTION_PURGED` 且审计含“留存清理”；该任务下载（含 download/start）返回 403 且详情 `permissions.canDownload=false`；未到期任务不受影响。
+- AC-31 加密存储与安全擦除：上传完成后任务详情 `encrypted=true`，隔离区/接收区文件为密文（不含明文特征字节），明文 payload 已删除；下载（旧接口、令牌 Range、批量 ZIP）内容 SHA-256 与原始明文一致，Range 前 1MB 与整文件一致；秒传任务复制密文且可解密下载；留存清理后 `encryptionIv/wrappedKey` 清空、文件删除、下载 403；`app.crypto.enabled=false` 时上传/下载走明文兼容路径，历史明文任务按 `secureDelete` 覆写并在审计标注 legacy overwrite；管理端配置目录含 `app.crypto.enabled`/`key-version` 但不含 KEK。
 
 ## 7. 范围外（当前版本）
 
@@ -119,7 +121,6 @@
 - 大文件下载/批量 ZIP 的浏览器内存限制（当前整体缓冲，暂不支持流式落盘或 ZIP 续传）。
 - 跨安全域的引用级秒传（当前仅同发送人/接收人/通道复制副本）。
 - 病毒扫描、内容敏感检测、水印（真实类型识别不等于杀毒）。
-- 文件加密存储与安全擦除（B1b）：当前 `secureDelete` 仅记录标志，到期清理为普通删除。
 - 预览/在线查看。
 - 对象存储、分布式部署、水平扩展。
 - 邮件/短信通知、单点登录。

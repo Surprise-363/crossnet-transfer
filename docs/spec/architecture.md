@@ -36,6 +36,7 @@ flowchart LR
 | 批量传输 | 父任务 + 子任务编排、聚合状态、ZIP 打包 | BatchService / BatchController / TransferBatch |
 | 断点续传下载 | start 令牌 + Range 分段 + 增量 SHA-256 | TaskService（startDownload/authorizeDownloadContent）/ JwtService.DownloadToken / ResumableDownloader |
 | 密级与留存 | 密级配置、创建时密级/审批流/有效期解析、到期物理清理 | SecurityLevelService / RetentionCleanupService / RetentionCleanupJobHandler / SecurityLevelInitializer / SecurityLevel |
+| 文件加密 | AES-256-GCM 静态加密、DEK/KEK 包裹、解密流、crypto-erase | CryptoService / TransferTask(encrypted/encryptionIv/wrappedKey/keyVersion) |
 
 前端为单应用双门户：用户端 `/`（LayoutView）与管理端 `/admin`（AdminLayoutView），按角色/权限路由守卫。
 调度模型：JobScheduler 每 30s 扫描到期 enabled 任务驱动 handler（approval-timeout、mail-retry、retention-cleanup），不再使用分散的 @Scheduled 业务注解。
@@ -152,21 +153,55 @@ sequenceDiagram
   FE->>API: 下载已清理任务 → 403「文件已按留存策略清理」
 ```
 
+### 3.6 静态加密与安全擦除（B1b）
+
+密钥模型：KEK 只来自环境变量 `app.crypto.kek`（Base64 32 字节），不落库、不出现在系统配置目录；
+未配置时按 `SHA-256(JWT secret + ":crypto-kek")` 派生开发默认 KEK 并记录警告（仅限开发）。
+每个文件生成随机 DEK(32B) 与随机文件 IV(12B)，DEK 用 KEK + AES-GCM 包裹（随机 wrapIv），
+`wrapped_key = Base64(wrapIv || wrappedDek)` 存库；`encryption_iv` 存文件 IV；`key_version` 记录加密时的版本。
+
+密文容器（不包含任何明文内容）：`header = magic "CNF1" | frameSize | plainSize`，随后为若干
+`ctLen | ciphertext+tag` 帧；帧 nonce = 文件 IV 与帧序号异或，AAD = header + 帧序号。分帧保证流式解密
+内存有界并防止重排/截断；GCM 标签校验失败抛错。
+
+```mermaid
+sequenceDiagram
+  participant FE as 前端
+  participant API as UploadService
+  participant CR as CryptoService
+  participant FS as 隔离区/接收区
+  participant JOB as retention-cleanup
+  FE->>API: POST /upload/complete
+  API->>FS: 合并分片 payload.bin + SHA-256 + Tika
+  API->>CR: encryptFile(payload.bin → payload.enc)
+  CR-->>API: iv、wrappedKey、keyVersion
+  API->>FS: 删除明文 payload.bin
+  API->>API: encrypted=true，uploadStatus=COMPLETED
+  FE->>API: GET /download | /download/content(Range) | /batches/{id}/download
+  API->>CR: openDecryptedStream（Range 从头解密并丢弃 skip 字节）
+  API-->>FE: 明文流（Content-Length = 明文大小）
+  JOB->>FS: 加密任务：删除密文 + 清空 iv/wrappedKey（crypto-erase）
+  JOB->>FS: 历史明文 + secureDelete：随机覆写后删除（legacy overwrite）
+  JOB->>API: releasedPath=null、purgedAt=now、事件/审计
+```
+
 ## 4. 存储布局
 
 ```
 storage/
   quarantine/{taskId}/
     chunks/{index}.part      上传中的分片
-    payload.bin              合并后的待审批文件
-  released/{taskId}/{安全文件名}  审批通过后的接收侧文件
+    payload.bin              合并后的明文待审批文件（加密开启时仅在加密瞬间存在，随后删除）
+    payload.enc              加密任务合片后的密文（header + AES-GCM 分帧密文）
+  released/{taskId}/{安全文件名}  审批通过后的接收侧文件（加密任务保持密文，不重新加密）
 ```
 
 - 文件名经 `safeFileName` 清洗，防路径穿越；DB 保存绝对路径。
 - 合片先写 `payload.bin.tmp`，校验大小后原子替换。
 - 取消任务删除隔离区；审批通过复制后删除隔离区。
-- 留存到期清理删除 `released/{taskId}/` 整个目录并清空 `release_path`；B1a 为普通删除（`unlink`），安全擦除待 B1b 加密存储后实现。
-- 秒传复用 released 文件时先复制到 `quarantine/{newTaskId}/payload.bin.tmp`（同目录临时文件 + 原子重命名，保证 NFS 可见完整文件），再走正常审批摆渡。
+- B1b 起，新上传在 SHA-256/Tika 校验通过后立即加密：明文 `payload.bin` → `payload.enc`（AES-256-GCM），随后删除明文；任务 `quarantinePath` 指向 `payload.enc`。
+- 留存到期清理：加密任务删除密文并清空 `encryptionIv/wrappedKey`（销毁密钥即 crypto-erase）；历史明文任务在 `secureDelete` 密级下尽力用随机字节覆写后删除（legacy overwrite），均清空 `releasedPath` 并置 `purgedAt`。
+- 秒传复用 released 文件时先复制到 `quarantine/{newTaskId}/payload.bin.tmp`（同目录临时文件 + 原子重命名）；源任务加密时复制的是密文及 `encrypted/encryptionIv/wrappedKey/keyVersion` 元数据，不重新加密。
 
 ## 5. 数据与事务
 
@@ -185,6 +220,8 @@ storage/
 - 跨网/下载校验：下载者当前 IP 解析出的区域必须包含 `receiverZone`，否则 403；`permissions.canDownload` 与该判定一致；批量 ZIP 逐子任务执行同一校验。
 - 断点续传下载令牌：JWT 携带 `tid/uid/typ=download`，10 分钟有效；`content` 接口仅认该令牌且要求 `uid` 与当前登录用户一致，登录 JWT 不可复用。
 - 流式响应（`StreamingResponseBody`）在 ASYNC 派发时会再次经过过滤器链，`JwtAuthFilter` 必须对 async 派发重新认证（否则异步线程无 SecurityContext）。
+- 静态加密：KEK 环境变量注入，禁止落库/日志/UI 输出；DEK 仅存在于内存与被 KEK 包裹后的 `wrapped_key`。下载/批量 ZIP 由服务端解密，响应不暴露密钥字段。
+- crypto-erase：加密任务到期清理先删除文件再清空 `encryptionIv/wrappedKey`，此后即使密文被找回也无法解密；不得宣称历史明文覆写是物理安全擦除。
 - CORS 仅允许配置来源；上传限制单请求 64MB；分片上限 32MB；下载响应暴露 `Content-Disposition/Content-Range/Accept-Ranges`。
 
 ## 7. 配置与部署
@@ -200,6 +237,9 @@ storage/
 | app.security.blocked-extensions | exe,bat,jar… | 创建任务时禁止的扩展名 |
 | app.security.trusted-proxies | 127.0.0.1/32,192.168.113.103/32,192.168.113.104/32 | 可信反向代理 IP/CIDR，命中才采信 X-Forwarded-For；可经系统配置覆盖 |
 | app.security.default-level | B | 默认数据密级编码（创建任务/批次未指定时使用，必须存在且启用） |
+| app.crypto.enabled | true | 新上传文件静态加密开关；关闭后新上传走明文兼容路径（历史密文仍可解密下载） |
+| app.crypto.key-version | 1 | 加密密钥版本，随文件记录；当前仅支持单 KEK，为未来轮换保留 |
+| CRYPTO_KEK（app.crypto.kek） | 空（派生开发默认值） | Base64 32 字节 KEK；**生产必须设置**，不进系统配置目录、不落库；丢失将无法解密历史文件 |
 | app.transfer.default-expire-days | 7 | 默认有效期，0 为长期 |
 | app.transfer.default-max-downloads | 0 | 默认下载次数，0 为不限 |
 | app.notify.enabled | false | 邮件通知总开关 |
@@ -225,3 +265,5 @@ storage/
 - 秒传复制失败（源文件被清理、大小不一致）：删除隔离区临时文件并回退为正常上传，批次创建不失败。
 - 批量 ZIP 中断：响应已提交后无法回滚，已计入的下载次数不回退；前端整体缓冲，刷新需重新下载（ZIP 不支持续传）。
 - 留存清理：逐任务独立事务，单任务失败只记录日志并继续；文件删除与 `purgedAt` 同事务顺序执行，失败时下次扫描重试。清理后下载统一 403，令牌内容接口亦拒绝。
+- 解密失败（密文被篡改、KEK 不匹配）：流式响应中断并返回错误，不输出明文；KEK 丢失或轮换未迁移时历史密文不可恢复，只能依赖 KEK 备份。
+- 加密失败（写 payload.enc 异常）：清理隔离区并保持未上传状态，允许重新合片；不会留下半加密文件。

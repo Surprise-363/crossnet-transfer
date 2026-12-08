@@ -227,6 +227,8 @@ try {
     JSON.stringify({ code: detailAfterUpload.task.securityLevelCode, name: detailAfterUpload.task.securityLevelName }))
   check('真实文件类型已识别', Boolean(detailAfterUpload.task.detectedMimeType),
     `mime=${detailAfterUpload.task.detectedMimeType}`)
+  check('新上传默认加密存储（AES-256-GCM）', detailAfterUpload.task.encrypted === true,
+    `encrypted=${detailAfterUpload.task.encrypted}`)
   check('下载次数限制已生效', detailAfterUpload.task.maxDownloads === 1)
 
   // 3. 提交与审批
@@ -270,6 +272,8 @@ try {
     && transferred.approvals[0].action === 'DELEGATE'
     && transferred.approvals[1].action === 'APPROVE')
   check('接收人具备下载权限', transferred.permissions.canDownload === true)
+  check('摆渡后仍标记为加密存储', transferred.task.encrypted === true,
+    `encrypted=${transferred.task.encrypted}`)
 
   const approvalCounts = await api('/tasks/approval-counts', { token: approver.token })
   check('审批工作台已办计数正确', approvalCounts.handled >= 1)
@@ -550,6 +554,12 @@ try {
     `missing=${expectedActions.filter((a) => !actions.includes(a)).join(',')}`)
 
   // 6.1 密级管理（admin:access）与留存清理任务注册
+  const cryptoConfigs = await api('/admin/config', { token: admin.token })
+  check('管理端配置含加密开关与密钥版本且不暴露 KEK',
+    cryptoConfigs.some((c) => c.key === 'app.crypto.enabled')
+      && cryptoConfigs.some((c) => c.key === 'app.crypto.key-version')
+      && !cryptoConfigs.some((c) => c.key.toLowerCase().includes('kek')),
+    JSON.stringify(cryptoConfigs.map((c) => c.key)))
   const adminLevels = await api('/admin/security-levels', { token: admin.token })
   check('管理端密级列表包含内置密级',
     adminLevels.some((l) => l.code === 'A' && l.builtin === true),

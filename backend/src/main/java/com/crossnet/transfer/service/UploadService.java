@@ -42,6 +42,7 @@ public class UploadService {
     private final AuditService auditService;
     private final FileTypeGuard fileTypeGuard;
     private final TaskEventService taskEventService;
+    private final CryptoService cryptoService;
 
     public UploadService(TransferTaskRepository taskRepository,
                          ChunkRecordRepository chunkRecordRepository,
@@ -49,7 +50,8 @@ public class UploadService {
                          TaskService taskService,
                          AuditService auditService,
                          FileTypeGuard fileTypeGuard,
-                         TaskEventService taskEventService) {
+                         TaskEventService taskEventService,
+                         CryptoService cryptoService) {
         this.taskRepository = taskRepository;
         this.chunkRecordRepository = chunkRecordRepository;
         this.storageService = storageService;
@@ -57,6 +59,7 @@ public class UploadService {
         this.auditService = auditService;
         this.fileTypeGuard = fileTypeGuard;
         this.taskEventService = taskEventService;
+        this.cryptoService = cryptoService;
     }
 
     @Transactional
@@ -167,6 +170,7 @@ public class UploadService {
             task.setUploadStatus(UploadStatus.NOT_STARTED);
             task.setQuarantinePath(null);
             task.setDetectedMimeType(null);
+            clearEncryption(task);
             taskRepository.save(task);
             auditService.record("文件类型拦截", "TASK", task.getId(),
                     task.getTaskNo() + " 检测到高危类型 " + detectedMime + "，文件已清理");
@@ -175,18 +179,51 @@ public class UploadService {
             throw ApiException.badRequest("检测到高危文件类型（" + detectedMime + "），已拦截并清理，请更换文件");
         }
 
+        Path payload = storageService.payloadPath(taskId);
+        boolean encrypted = cryptoService.enabled();
+        if (encrypted) {
+            // 明文校验通过后立即加密：密文写 payload.enc，随后删除明文 payload。
+            Path encTarget = storageService.encryptedPayloadPath(taskId);
+            CryptoService.EncryptedFile info = cryptoService.encryptFile(payload, encTarget);
+            try {
+                Files.deleteIfExists(payload);
+            } catch (IOException ex) {
+                storageService.deleteQuarantine(taskId);
+                clearEncryption(task);
+                task.setUploadStatus(UploadStatus.NOT_STARTED);
+                task.setQuarantinePath(null);
+                taskRepository.save(task);
+                throw new ApiException(HttpStatus.INTERNAL_SERVER_ERROR, "清理明文文件失败，请重试上传");
+            }
+            task.setQuarantinePath(encTarget.toString());
+            task.setEncrypted(true);
+            task.setEncryptionIv(info.ivBase64());
+            task.setWrappedKey(info.wrappedKeyBase64());
+            task.setKeyVersion(info.keyVersion());
+        } else {
+            task.setQuarantinePath(payload.toString());
+            clearEncryption(task);
+        }
         task.setUploadStatus(UploadStatus.COMPLETED);
-        task.setQuarantinePath(storageService.payloadPath(taskId).toString());
         task.setDetectedMimeType(detectedMime);
         taskRepository.save(task);
 
         chunkRecordRepository.deleteByTaskId(taskId);
         storageService.deleteChunks(taskId);
         auditService.record("上传完成", "TASK", task.getId(),
-                task.getTaskNo() + " " + task.getFileName() + " SHA-256=" + actualSha + " 类型=" + detectedMime);
+                task.getTaskNo() + " " + task.getFileName() + " SHA-256=" + actualSha + " 类型=" + detectedMime
+                        + (encrypted ? " 已加密存储（AES-256-GCM）" : ""));
         taskEventService.recordCurrent(task, "UPLOAD_COMPLETED",
-                "SHA-256 校验通过，真实类型 " + detectedMime);
+                "SHA-256 校验通过，真实类型 " + detectedMime + (encrypted ? "，已加密存储" : ""));
         return new CompleteUploadResponse(actualSha, task.getFileSize());
+    }
+
+    /** 清除加密元数据（切回明文/拦截/重新上传时调用），确保不会把旧密钥带到新文件。 */
+    private void clearEncryption(TransferTask task) {
+        task.setEncrypted(false);
+        task.setEncryptionIv(null);
+        task.setWrappedKey(null);
+        task.setKeyVersion(1);
     }
 
     private TransferTask requireEditable(Long taskId) {

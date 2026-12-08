@@ -51,5 +51,6 @@ public record TaskDto(
         boolean dedup,
         String securityLevelCode,
         String securityLevelName,
-        Instant purgedAt) {
+        Instant purgedAt,
+        boolean encrypted) {
 }

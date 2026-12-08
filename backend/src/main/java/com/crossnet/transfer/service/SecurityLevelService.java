@@ -156,6 +156,13 @@ public class SecurityLevelService {
         return levelRepository.findByCode(code).map(SecurityLevel::getName).orElse(code);
     }
 
+    /** 该密级是否要求安全擦除（历史明文文件留存清理时用于尽力覆写）；未配置时按默认密级判断。 */
+    @Transactional(readOnly = true)
+    public boolean isSecureDelete(String code) {
+        String resolved = code == null || code.isBlank() ? defaultLevelCode() : code.trim();
+        return levelRepository.findByCode(resolved).map(SecurityLevel::isSecureDelete).orElse(false);
+    }
+
     public String defaultLevelCode() {
         String configured = configService == null ? null : configService.get(ConfigService.SECURITY_DEFAULT_LEVEL);
         return configured == null || configured.isBlank() ? DEFAULT_LEVEL_CODE : configured.trim();
