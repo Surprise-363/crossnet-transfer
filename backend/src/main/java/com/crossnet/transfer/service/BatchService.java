@@ -8,6 +8,7 @@ import com.crossnet.transfer.dto.BatchPermissionsDto;
 import com.crossnet.transfer.dto.DownloadFileDto;
 import com.crossnet.transfer.dto.TaskDto;
 import com.crossnet.transfer.entity.SecurityLevel;
+import com.crossnet.transfer.entity.ScanStatus;
 import com.crossnet.transfer.entity.SysZone;
 import com.crossnet.transfer.entity.TaskStatus;
 import com.crossnet.transfer.entity.TransferBatch;
@@ -327,6 +328,10 @@ public class BatchService {
         boolean anyPurged = children.stream().anyMatch(child -> child.getPurgedAt() != null);
         boolean canDownload = isReceiver && allDownloadable && !anyPurged
                 && taskService.isIpInReceiverZone(children.get(0));
+        boolean virusAlert = children.stream()
+                .anyMatch(child -> child.getVirusScanStatus() == ScanStatus.INFECTED);
+        boolean dlpAlert = children.stream()
+                .anyMatch(child -> child.getDlpStatus() == ScanStatus.HIT);
         BatchPermissionsDto permissions = new BatchPermissionsDto(
                 isSender && hasEditable,
                 isSender && allEditable,
@@ -355,7 +360,9 @@ public class BatchService {
                 childDtos,
                 permissions,
                 batch.getSecurityLevelCode(),
-                securityLevelService.levelName(batch.getSecurityLevelCode()));
+                securityLevelService.levelName(batch.getSecurityLevelCode()),
+                virusAlert,
+                dlpAlert);
     }
 
     private int uploadedChunks(TransferTask child) {

@@ -36,6 +36,18 @@ Jenkins 192.168.113.102:8080  --轮询 GitHub--> 构建 --> ssh/scp 部署 FE1/F
   - 未设置 KEK 时后端使用 `SHA-256(JWT secret + ":crypto-kek")` 派生的开发默认 KEK 并打印 WARN；生产禁止依赖该模式，因为更换 JWT secret 会使历史文件不可解密。
 - 加密开启（`app.crypto.enabled=true`，默认）时新上传立即加密，指纹/下载 SHA-256 仍以明文计算；`storage/quarantine` 与 `released` 中只保留密文（秒传复制密文）。
 - 防火墙：FE 80、BE 8080、BE1 nfs/mountd/rpc-bind。
+- **病毒扫描（B2，可选）**：默认关闭（`app.scan.clamav.enabled=false`），未部署 clamd 不影响上传（任务记录 `virusScanStatus=SKIPPED`）。启用步骤（每台 BE，双活需各自安装或指向统一的 clamd）：
+  ```bash
+  yum install -y epel-release && yum install -y clamav clamav-update clamd
+  # 首次更新病毒库（virgin 库下载慢时可换镜像或离线 freshclam --datadir）
+  freshclam && systemctl enable --now clamd@scan
+  # clamd.conf：TCPSocket 3310 / TCPAddr 127.0.0.1（仅本机）或内网地址；StreamMaxLength 按最大文件调整（默认 25M，跨网大文件需调大）
+  ss -lntp | grep 3310
+  ```
+  配置（`/admin/config` 或环境变量，除 KEK 外均可运行时修改）：`app.scan.clamav.enabled=true`、`host`/`port`（默认 127.0.0.1:3310）、`timeout-ms=30000`、`app.scan.action=WARN|BLOCK`（默认 WARN 告警放行）。防火墙只需对 BE 本机或内网放行 3310/TCP，禁止对用户网段暴露。
+  注意：clamd 的 `StreamMaxLength` 小于文件大小时会返回 ERROR（记为 `virusScanStatus=ERROR` 并放行）；大文件场景建议调大或保持“告警放行”。
+- **DLP**：默认开启（`app.dlp.enabled=true`），种子规则（身份证/银行卡/手机号）全部 WARN；在 `/admin/dlp` 调整规则或动作。文本抽取上限 `app.dlp.extract-limit-bytes`（默认 5MB），不解析图片/扫描件（无 OCR），压缩包内的嵌套文件不扫描。
+- 删除/清理运行时文件时注意双活：隔离区/接收区在 NFS 共享路径，扫描只读取文件，不产生额外本地副本；`payload.bin` 仍是加密前唯一明文形态（扫描后立即加密/删除）。
 - SSH 部署免密：root + 宿主机 id_ed25519；Jenkins 凭据 id `crossnet-ssh-key`。
 
 ## 自动化发布（Jenkins 轮询）

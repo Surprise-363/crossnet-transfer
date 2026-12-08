@@ -71,6 +71,7 @@
 - FR-36 数据密级：密级数据库化（内置 A 公开 30 天 / B 内部 90 天 / C 秘密 180 天 / D 机密 365 天，可自定义），包含留存天数、安全擦除标志、默认审批流、启停与排序。创建任务/批量可指定密级，未指定用系统默认密级（`app.security.default-level`，默认 B）；任务与批次保存密级 code 快照，批量子任务继承批次密级。审批流选择顺序：创建请求 flowCode → 密级默认流程 → 系统默认流程。管理端提供密级 CRUD（内置或被引用不可删除）。
 - FR-37 留存到期清理：任务有效期优先取显式 `expireDays`，否则按密级留存天数（0 表示永久）；到期后由定时任务 `retention-cleanup`（默认每日）删除已摆渡/已接收任务的接收区文件、清空 releasedPath 并置 `purgedAt`，写任务事件与审计；清理后下载返回 403「文件已按留存策略清理」，`permissions.canDownload` 同步为 false。
 - FR-38 文件静态加密与安全擦除（B1b）：新上传在 SHA-256/Tika 校验通过后以 AES-256-GCM 加密落盘（每文件随机 DEK，DEK 由 KEK 包裹后存库，KEK 仅环境变量 `app.crypto.kek`）；任务/批次详情展示加密状态，下载（含 Range 与批量 ZIP）由服务端透明解密，`fileSize`/SHA-256 仍按明文。到期清理对加密任务删除密文并销毁包裹后的 DEK/IV（crypto-erase）；历史明文任务在 `secureDelete` 密级下随机覆写后删除（legacy overwrite）。`app.crypto.enabled=false` 时新上传回退明文兼容路径。
+- FR-39 病毒扫描与 DLP 敏感内容检测（B2）：合片后、加密前对明文 payload 依次执行 ClamAV 病毒扫描与 DLP 规则匹配，结果写任务（`virusScanStatus/virusScanDetail/virusScannedAt`、`dlpStatus/dlpDetail/dlpScannedAt`）。病毒扫描默认关闭（`app.scan.clamav.enabled=false`），经 clamd TCP INSTREAM 扫描；命中处置 `app.scan.action=WARN`（默认告警放行）或 `BLOCK`（清理隔离区、回未上传、写 `VIRUS_BLOCKED` 事件与“病毒拦截”审计并返回 400）。DLP 默认开启（`app.dlp.enabled=true`），用 Tika 抽取文本（上限 `app.dlp.extract-limit-bytes`，默认 5MB；超时/不可抽取→SKIPPED）后逐条匹配启用规则；规则动作 `WARN` 放行并记录 HIT，`BLOCK` 清理并返回 400（`DLP_BLOCKED` + “DLP 拦截”）。只保存规则名/命中次数，任何环节不得保存、返回或记录匹配原文；批量子任务逐文件扫描，父批次不落库聚合。管理端提供 DLP 规则 CRUD 与正则在线测试（`/api/admin/dlp-rules`，admin:access），规则变更写审计。
 
 ## 5. 非功能需求
 
@@ -98,7 +99,7 @@
 - AC-14 任务详情事件包含 CREATED/UPLOAD_COMPLETED/SUBMITTED/DELEGATED/APPROVED/TRANSFERRED/RECEIVED。
 - AC-15 超时任务扫描后产生提醒事件与审计，且同一提醒间隔内不重复发送。
 - AC-16 邮件模板默认初始化 6 条；通知关闭时不产生发送记录，失败记录可重发。
-- AC-17 安全证据卡展示真实类型、完整性校验状态、下载策略，并明确标注未接入的病毒/DLP。
+- AC-17 安全证据卡展示真实类型、完整性校验状态、病毒扫描与 DLP 结论（含详情摘要）、加密状态与下载策略；不再显示“未接入”。
 - AC-18 管理员登录进入 /admin；非 admin 访问 /admin/* 与 /api/admin/* 返回 403；用户端功能不受影响。
 - AC-19 系统配置修改后运行时生效（如关闭/开启邮件、调整审批超时）；系统信息接口返回真实运行指标。
 - AC-20 角色权限回收后无需重新登录即失去对应操作权限；区域删除受 builtin/引用保护。
@@ -113,6 +114,7 @@
 - AC-29 密级：`GET /api/security-levels` 返回 A-D（含留存天数）；创建任务不传密级得到 B/内部，传 A 得到 A/公开且到期时间约 30 天后；显式 `expireDays` 覆盖留存天数；密级默认审批流在未显式指定流程时生效；停用/不存在的密级创建返回 400；管理端密级 CRUD 生效，内置密级与已被任务引用的密级不可删除，非管理员返回 403。
 - AC-30 留存清理：将已接收任务 `expireAt` 置为过去后执行 `retention-cleanup`，接收区文件被删除、`releasedPath` 清空、`purgedAt` 置位，任务事件含 `RETENTION_PURGED` 且审计含“留存清理”；该任务下载（含 download/start）返回 403 且详情 `permissions.canDownload=false`；未到期任务不受影响。
 - AC-31 加密存储与安全擦除：上传完成后任务详情 `encrypted=true`，隔离区/接收区文件为密文（不含明文特征字节），明文 payload 已删除；下载（旧接口、令牌 Range、批量 ZIP）内容 SHA-256 与原始明文一致，Range 前 1MB 与整文件一致；秒传任务复制密文且可解密下载；留存清理后 `encryptionIv/wrappedKey` 清空、文件删除、下载 403；`app.crypto.enabled=false` 时上传/下载走明文兼容路径，历史明文任务按 `secureDelete` 覆写并在审计标注 legacy overwrite；管理端配置目录含 `app.crypto.enabled`/`key-version` 但不含 KEK。
+- AC-32 病毒扫描与 DLP：未部署 ClamAV（默认关闭）时上传成功且 `virusScanStatus=SKIPPED`；含手机号的文本上传后 `dlpStatus=HIT`、`uploadStatus=COMPLETED`（默认 WARN），`dlpDetail` 含规则名但不含号码原文；命中 `action=BLOCK` 的 DLP 规则或（mock）ClamAV 返回 INFECTED 且 `app.scan.action=BLOCK` 时合片返回 400，隔离区与分片被清理、任务回 `NOT_STARTED`，写 `DLP_BLOCKED`/`VIRUS_BLOCKED` 事件与审计；INFECTED + WARN 允许完成并记录 INFECTED；DLP 正则测试接口返回匹配次数且不回显原文，非管理员访问 `/api/admin/dlp-rules` 返回 403。
 
 ## 7. 范围外（当前版本）
 
@@ -120,7 +122,7 @@
 - 多级审批、会签、审批策略配置（多级顺序已支持，会签 ALL 暂按 ANY）。
 - 大文件下载/批量 ZIP 的浏览器内存限制（当前整体缓冲，暂不支持流式落盘或 ZIP 续传）。
 - 跨安全域的引用级秒传（当前仅同发送人/接收人/通道复制副本）。
-- 病毒扫描、内容敏感检测、水印（真实类型识别不等于杀毒）。
+- 病毒扫描、内容敏感检测已接入（B2，默认告警放行、可配阻断）；仍不做图片/扫描件 OCR、压缩包内嵌套扫描与预览水印（真实类型识别不等于杀毒结论）。
 - 预览/在线查看。
 - 对象存储、分布式部署、水平扩展。
 - 邮件/短信通知、单点登录。

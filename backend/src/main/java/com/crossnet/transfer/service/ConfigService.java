@@ -43,6 +43,13 @@ public class ConfigService {
     public static final String NOTIFY_RETRY_INTERVAL_MS = "app.notify.retry.interval-ms";
     public static final String CRYPTO_ENABLED = "app.crypto.enabled";
     public static final String CRYPTO_KEY_VERSION = "app.crypto.key-version";
+    public static final String SCAN_CLAMAV_ENABLED = "app.scan.clamav.enabled";
+    public static final String SCAN_CLAMAV_HOST = "app.scan.clamav.host";
+    public static final String SCAN_CLAMAV_PORT = "app.scan.clamav.port";
+    public static final String SCAN_CLAMAV_TIMEOUT_MS = "app.scan.clamav.timeout-ms";
+    public static final String SCAN_ACTION = "app.scan.action";
+    public static final String DLP_ENABLED = "app.dlp.enabled";
+    public static final String DLP_EXTRACT_LIMIT_BYTES = "app.dlp.extract-limit-bytes";
     /**
      * KEK 只从环境变量读取，不注册进管理端目录、不落库；此常量仅作文档与测试引用。
      * 生产必须显式设置；未设置时 CryptoService 使用由 JWT secret 派生的开发默认 KEK。
@@ -109,6 +116,27 @@ public class ConfigService {
     @Value("${app.crypto.key-version:1}")
     private int cryptoKeyVersion;
 
+    @Value("${app.scan.clamav.enabled:false}")
+    private boolean scanClamavEnabled;
+
+    @Value("${app.scan.clamav.host:127.0.0.1}")
+    private String scanClamavHost;
+
+    @Value("${app.scan.clamav.port:3310}")
+    private int scanClamavPort;
+
+    @Value("${app.scan.clamav.timeout-ms:30000}")
+    private int scanClamavTimeoutMs;
+
+    @Value("${app.scan.action:WARN}")
+    private String scanAction;
+
+    @Value("${app.dlp.enabled:true}")
+    private boolean dlpEnabled;
+
+    @Value("${app.dlp.extract-limit-bytes:5242880}")
+    private int dlpExtractLimitBytes;
+
     public ConfigService(SysConfigRepository configRepository, AuditService auditService) {
         this.configRepository = configRepository;
         this.auditService = auditService;
@@ -132,6 +160,13 @@ public class ConfigService {
         register(NOTIFY_RETRY_INTERVAL_MS, "notify", "邮件发送失败重试间隔（毫秒）", ValueType.INT, String.valueOf(notifyRetryIntervalMs));
         register(CRYPTO_ENABLED, "crypto", "是否对新上传文件启用静态加密（AES-256-GCM）", ValueType.BOOLEAN, String.valueOf(cryptoEnabled));
         register(CRYPTO_KEY_VERSION, "crypto", "文件加密密钥版本（随文件记录，KEK 通过环境变量 app.crypto.kek 配置）", ValueType.INT, String.valueOf(cryptoKeyVersion));
+        register(SCAN_CLAMAV_ENABLED, "scan", "是否启用 ClamAV 病毒扫描（clamd TCP INSTREAM）", ValueType.BOOLEAN, String.valueOf(scanClamavEnabled));
+        register(SCAN_CLAMAV_HOST, "scan", "clamd 主机地址", ValueType.STRING, scanClamavHost);
+        register(SCAN_CLAMAV_PORT, "scan", "clamd TCP 端口（默认 3310）", ValueType.INT, String.valueOf(scanClamavPort));
+        register(SCAN_CLAMAV_TIMEOUT_MS, "scan", "ClamAV 连接与读取超时（毫秒）", ValueType.INT, String.valueOf(scanClamavTimeoutMs));
+        register(SCAN_ACTION, "scan", "病毒命中处置：WARN 告警放行（默认）| BLOCK 清理并拒绝", ValueType.STRING, scanAction);
+        register(DLP_ENABLED, "dlp", "是否启用 DLP 敏感内容检测", ValueType.BOOLEAN, String.valueOf(dlpEnabled));
+        register(DLP_EXTRACT_LIMIT_BYTES, "dlp", "DLP 文本抽取字节上限（超出部分不检测）", ValueType.INT, String.valueOf(dlpExtractLimitBytes));
         reload();
     }
 

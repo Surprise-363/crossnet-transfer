@@ -34,6 +34,27 @@ const downloadVisible = ref(false)
 
 const task = computed(() => detail.value?.task || null)
 const permissions = computed(() => detail.value?.permissions || {})
+
+const VIRUS_META = {
+  CLEAN: { label: '未发现病毒', type: 'success' },
+  INFECTED: { label: '发现病毒', type: 'danger' },
+  ERROR: { label: '扫描失败（未阻断）', type: 'warning' },
+  SKIPPED: { label: '未启用 / 已跳过', type: 'info' }
+}
+const DLP_META = {
+  CLEAN: { label: '未命中敏感规则', type: 'success' },
+  HIT: { label: '命中敏感规则', type: 'danger' },
+  ERROR: { label: '检测失败（未阻断）', type: 'warning' },
+  SKIPPED: { label: '未启用 / 已跳过', type: 'info' }
+}
+
+function virusMeta(status) {
+  return VIRUS_META[status] || { label: '未扫描', type: 'info' }
+}
+
+function dlpMeta(status) {
+  return DLP_META[status] || { label: '未检测', type: 'info' }
+}
 const direction = computed(() => {
   if (!task.value) return '-'
   const from = task.value.senderZoneName || zoneLabel(task.value.senderZone)
@@ -412,11 +433,33 @@ async function submitDelegate() {
             </div>
             <div class="detail-item">
               <span class="label">病毒扫描</span>
-              <span class="value"><el-tag type="info" size="small" effect="plain">未接入</el-tag></span>
+              <span class="value">
+                <el-tag
+                  :type="virusMeta(task.virusScanStatus).type"
+                  size="small"
+                  :effect="task.virusScanStatus === 'INFECTED' ? 'dark' : 'plain'"
+                >
+                  {{ virusMeta(task.virusScanStatus).label }}
+                </el-tag>
+                <span v-if="task.virusScanDetail" class="muted" style="font-size: 12px; margin-left: 6px">
+                  {{ task.virusScanDetail }}
+                </span>
+              </span>
             </div>
             <div class="detail-item">
               <span class="label">DLP 检测</span>
-              <span class="value"><el-tag type="info" size="small" effect="plain">未接入</el-tag></span>
+              <span class="value">
+                <el-tag
+                  :type="dlpMeta(task.dlpStatus).type"
+                  size="small"
+                  :effect="task.dlpStatus === 'HIT' ? 'dark' : 'plain'"
+                >
+                  {{ dlpMeta(task.dlpStatus).label }}
+                </el-tag>
+                <span v-if="task.dlpDetail" class="muted" style="font-size: 12px; margin-left: 6px">
+                  {{ task.dlpDetail }}
+                </span>
+              </span>
             </div>
             <div class="detail-item">
               <span class="label">下载策略</span>

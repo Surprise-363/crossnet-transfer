@@ -71,6 +71,19 @@ app:
     default-flow: ${APPROVAL_DEFAULT_FLOW:DEFAULT}
     scan-interval-ms: ${APPROVAL_SCAN_INTERVAL_MS:600000}
     initial-delay-ms: ${APPROVAL_SCAN_INITIAL_MS:60000}
+  # 病毒扫描：默认关闭（未部署 clamd 不影响上传）。部署节点安装 clamd 后开启并放行 3310/TCP。
+  scan:
+    clamav:
+      enabled: ${SCAN_CLAMAV_ENABLED:false}
+      host: ${SCAN_CLAMAV_HOST:127.0.0.1}
+      port: ${SCAN_CLAMAV_PORT:3310}
+      timeout-ms: ${SCAN_CLAMAV_TIMEOUT_MS:30000}
+    # 病毒命中处置：WARN 告警放行（默认）| BLOCK 清理并拒绝上传完成
+    action: ${SCAN_ACTION:WARN}
+  # DLP 敏感内容检测：默认开启，种子规则全部 WARN（避免误伤）；命中只记录规则名与次数，不保存原文。
+  dlp:
+    enabled: ${DLP_ENABLED:true}
+    extract-limit-bytes: ${DLP_EXTRACT_LIMIT_BYTES:5242880}
   jobs:
     scan-interval-ms: ${JOB_SCAN_INTERVAL_MS:30000}
     initial-delay-ms: ${JOB_INITIAL_DELAY_MS:30000}

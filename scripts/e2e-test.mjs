@@ -230,6 +230,8 @@ try {
   check('新上传默认加密存储（AES-256-GCM）', detailAfterUpload.task.encrypted === true,
     `encrypted=${detailAfterUpload.task.encrypted}`)
   check('下载次数限制已生效', detailAfterUpload.task.maxDownloads === 1)
+  check('未部署 ClamAV 时病毒扫描记录为 SKIPPED', detailAfterUpload.task.virusScanStatus === 'SKIPPED',
+    `virusScanStatus=${detailAfterUpload.task.virusScanStatus}`)
 
   // 3. 提交与审批
   await api(`/tasks/${task.id}/submit`, { method: 'POST', token: alice.token })
@@ -546,6 +548,36 @@ try {
     levelDetail.task.securityLevelCode === 'A' && levelDetail.task.securityLevelName === '公开')
   await api(`/tasks/${levelTask.id}/cancel`, { method: 'POST', token: alice.token })
 
+  // 5.5 DLP 敏感内容检测：含手机号的文本文件命中规则但默认 WARN 放行
+  const dlpText = Buffer.from('内部通知：联系手机 13800138000，请知悉并妥善处理。\n', 'utf8')
+  const dlpTask = await api('/tasks', {
+    method: 'POST',
+    token: alice.token,
+    body: {
+      title: 'E2E DLP 检测测试',
+      receiverId: bobOption.id,
+      srcZoneCode: 'INNER',
+      dstZoneCode: 'OUTER',
+      fileName: 'e2e-dlp-notice.txt',
+      fileSize: dlpText.length,
+      fileSha256: sha256(dlpText),
+      chunkSize: 1024 * 1024,
+      maxDownloads: 0
+    }
+  })
+  await api(`/tasks/${dlpTask.id}/upload/init`, { method: 'POST', token: alice.token })
+  await fullUpload(dlpTask.id, alice.token, dlpText, 1024 * 1024)
+  await api(`/tasks/${dlpTask.id}/upload/complete`, { method: 'POST', token: alice.token })
+  const dlpDetail = await api(`/tasks/${dlpTask.id}`, { token: alice.token })
+  check('含手机号文本 DLP 命中且默认 WARN 放行',
+    dlpDetail.task.dlpStatus === 'HIT' && dlpDetail.task.uploadStatus === 'COMPLETED',
+    JSON.stringify({ dlpStatus: dlpDetail.task.dlpStatus, uploadStatus: dlpDetail.task.uploadStatus }))
+  check('DLP 摘要含规则名且不含匹配原文',
+    String(dlpDetail.task.dlpDetail || '').includes('手机号')
+      && !String(dlpDetail.task.dlpDetail || '').includes('13800138000'),
+    `dlpDetail=${dlpDetail.task.dlpDetail}`)
+  await api(`/tasks/${dlpTask.id}/cancel`, { method: 'POST', token: alice.token })
+
   // 6. 审计与统计
   const audits = await api('/audit-logs?keyword=&page=1&size=100', { token: admin.token })
   const actions = audits.items.map((a) => a.action)
@@ -601,6 +633,29 @@ try {
   check('留存到期清理任务已注册并启用',
     jobs.some((job) => job.code === 'retention-cleanup' && job.enabled === true),
     JSON.stringify(jobs.map((job) => job.code)))
+
+  // 6.2 DLP 规则库管理（admin:access）
+  const dlpRules = await api('/admin/dlp-rules', { token: admin.token })
+  check('DLP 规则列表包含内置种子（身份证/银行卡/手机号）',
+    dlpRules.some((rule) => rule.name === '身份证号' && rule.severity === 'HIGH')
+      && dlpRules.some((rule) => rule.name === '银行卡号')
+      && dlpRules.some((rule) => rule.name === '手机号' && rule.action === 'WARN'),
+    JSON.stringify(dlpRules.map((rule) => rule.name)))
+  const dlpTest = await api('/admin/dlp-rules/test', {
+    method: 'POST',
+    token: admin.token,
+    body: { pattern: '\\b1[3-9]\\d{9}\\b', sample: '13800138000 / 13900139000' }
+  })
+  check('DLP 正则在线测试返回匹配次数且不回显原文',
+    dlpTest.matched === true && dlpTest.matchCount === 2 && !JSON.stringify(dlpTest).includes('13800138000'),
+    JSON.stringify(dlpTest))
+  let aliceManageDlpBlocked = false
+  try {
+    await api('/admin/dlp-rules', { token: alice.token })
+  } catch {
+    aliceManageDlpBlocked = true
+  }
+  check('普通用户不可访问 DLP 规则管理（403）', aliceManageDlpBlocked)
 
   const stats = await api('/tasks/stats', { token: alice.token })
   check('统计接口返回发件数量', stats.sentTotal >= 2)

@@ -114,6 +114,28 @@ public class TransferTask {
     @Column(nullable = false)
     private int keyVersion = 1;
 
+    /** 病毒扫描结论：CLEAN/INFECTED/ERROR/SKIPPED；历史任务为空表示尚未扫描。 */
+    @Enumerated(EnumType.STRING)
+    @Column(length = 20)
+    private ScanStatus virusScanStatus;
+
+    /** 病毒扫描详情（引擎返回的签名名等），最多 500 字符；不含文件内容。 */
+    @Column(length = 500)
+    private String virusScanDetail;
+
+    private Instant virusScannedAt;
+
+    /** DLP 结论：CLEAN/HIT/ERROR/SKIPPED；历史任务为空表示尚未扫描。 */
+    @Enumerated(EnumType.STRING)
+    @Column(length = 20)
+    private ScanStatus dlpStatus;
+
+    /** DLP 摘要（命中规则名/次数），最多 2000 字符；不保存匹配原文。 */
+    @Column(length = 2000)
+    private String dlpDetail;
+
+    private Instant dlpScannedAt;
+
     /** 所属批量父任务；可空（普通单文件任务）。不级联删除，批次删除不影响子任务。 */
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "batch_id")
@@ -391,6 +413,54 @@ public class TransferTask {
 
     public User getReviewer() {
         return reviewer;
+    }
+
+    public ScanStatus getVirusScanStatus() {
+        return virusScanStatus;
+    }
+
+    public void setVirusScanStatus(ScanStatus virusScanStatus) {
+        this.virusScanStatus = virusScanStatus;
+    }
+
+    public String getVirusScanDetail() {
+        return virusScanDetail;
+    }
+
+    public void setVirusScanDetail(String virusScanDetail) {
+        this.virusScanDetail = virusScanDetail;
+    }
+
+    public Instant getVirusScannedAt() {
+        return virusScannedAt;
+    }
+
+    public void setVirusScannedAt(Instant virusScannedAt) {
+        this.virusScannedAt = virusScannedAt;
+    }
+
+    public ScanStatus getDlpStatus() {
+        return dlpStatus;
+    }
+
+    public void setDlpStatus(ScanStatus dlpStatus) {
+        this.dlpStatus = dlpStatus;
+    }
+
+    public String getDlpDetail() {
+        return dlpDetail;
+    }
+
+    public void setDlpDetail(String dlpDetail) {
+        this.dlpDetail = dlpDetail;
+    }
+
+    public Instant getDlpScannedAt() {
+        return dlpScannedAt;
+    }
+
+    public void setDlpScannedAt(Instant dlpScannedAt) {
+        this.dlpScannedAt = dlpScannedAt;
     }
 
     public TransferBatch getBatch() {

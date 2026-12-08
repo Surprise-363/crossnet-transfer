@@ -331,6 +331,12 @@ onMounted(async () => {
       <el-table-column label="标题" min-width="150" show-overflow-tooltip>
         <template #default="{ row }">
           <div>{{ row.title }}</div>
+          <div v-if="row.virusScanStatus === 'INFECTED' || row.dlpStatus === 'HIT'" style="margin-top: 2px">
+            <el-tag v-if="row.virusScanStatus === 'INFECTED'" type="danger" size="small" effect="dark">病毒命中</el-tag>
+            <el-tag v-if="row.dlpStatus === 'HIT'" type="danger" size="small" effect="plain" style="margin-left: 4px">
+              DLP 命中
+            </el-tag>
+          </div>
           <div v-if="row.remark" class="muted" style="font-size: 12px">{{ row.remark }}</div>
         </template>
       </el-table-column>

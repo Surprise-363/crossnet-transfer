@@ -26,6 +26,7 @@ const menuItems = [
   { path: '/admin/roles', label: '角色管理', icon: 'Avatar' },
   { path: '/admin/zones', label: '区域管理', icon: 'MapLocation' },
   { path: '/admin/levels', label: '密级管理', icon: 'CollectionTag' },
+  { path: '/admin/dlp', label: 'DLP 规则', icon: 'Lock' },
   { path: '/admin/flows', label: '审批流管理', icon: 'Share' },
   { path: '/admin/jobs', label: '定时任务', icon: 'Timer' },
   { path: '/admin/mail', label: '邮件管理', icon: 'Message' },

@@ -52,5 +52,9 @@ public record TaskDto(
         String securityLevelCode,
         String securityLevelName,
         Instant purgedAt,
-        boolean encrypted) {
+        boolean encrypted,
+        String virusScanStatus,
+        String virusScanDetail,
+        String dlpStatus,
+        String dlpDetail) {
 }

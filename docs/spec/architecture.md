@@ -37,6 +37,8 @@ flowchart LR
 | 断点续传下载 | start 令牌 + Range 分段 + 增量 SHA-256 | TaskService（startDownload/authorizeDownloadContent）/ JwtService.DownloadToken / ResumableDownloader |
 | 密级与留存 | 密级配置、创建时密级/审批流/有效期解析、到期物理清理 | SecurityLevelService / RetentionCleanupService / RetentionCleanupJobHandler / SecurityLevelInitializer / SecurityLevel |
 | 文件加密 | AES-256-GCM 静态加密、DEK/KEK 包裹、解密流、crypto-erase | CryptoService / TransferTask(encrypted/encryptionIv/wrappedKey/keyVersion) |
+| 病毒扫描 | clamd TCP INSTREAM 流式扫描、结果解析、可 mock | VirusScanner / ClamAvScanner |
+| DLP 检测 | 规则库 CRUD、Tika 文本抽取、正则匹配与处置 | DlpService / DlpRuleService / DlpRuleInitializer / ScanPolicy |
 
 前端为单应用双门户：用户端 `/`（LayoutView）与管理端 `/admin`（AdminLayoutView），按角色/权限路由守卫。
 调度模型：JobScheduler 每 30s 扫描到期 enabled 任务驱动 handler（approval-timeout、mail-retry、retention-cleanup），不再使用分散的 @Scheduled 业务注解。
@@ -185,6 +187,52 @@ sequenceDiagram
   JOB->>API: releasedPath=null、purgedAt=now、事件/审计
 ```
 
+### 3.7 安全扫描管线：病毒扫描 + DLP（B2）
+
+管线固定在“SHA-256 校验 → Tika 类型检测 → **病毒扫描 → DLP → 加密落盘**”之间，全部对明文 payload 执行；
+批量子任务逐文件走同一条管线（父批次不落库聚合，仅在 DTO 派生 `virusAlert/dlpAlert`）。
+
+```mermaid
+sequenceDiagram
+  participant FE as 前端
+  participant API as UploadService
+  participant TIKA as FileTypeGuard(Tika)
+  participant AV as ClamAvScanner
+  participant DLP as DlpService
+  participant CR as CryptoService
+  participant DB as MySQL
+  FE->>API: POST /upload/complete
+  API->>API: 合并分片 + SHA-256 强校验
+  API->>TIKA: 真实 MIME 检测（高危类型直接拦截）
+  API->>AV: scan(payload.bin)
+  AV-->>API: CLEAN / INFECTED / ERROR / SKIPPED
+  API->>DB: virusScanStatus/Detail/ScannedAt
+  alt INFECTED 且 app.scan.action=BLOCK
+    API->>DB: 清理分片/隔离区、uploadStatus=NOT_STARTED、VIRUS_BLOCKED 事件 + 病毒拦截审计
+    API-->>FE: 400（事务已提交，证据保留）
+  end
+  API->>DLP: scan(payload.bin, detectedMime)
+  DLP->>DLP: Tika 抽取文本（≤extract-limit-bytes，文本/文档类型，无 OCR）
+  DLP->>DB: 读取启用规则，逐条正则匹配（非法正则跳过）
+  DLP-->>API: CLEAN / HIT(规则名,级别,次数) / ERROR / SKIPPED
+  API->>DB: dlpStatus/Detail(≤2000)/ScannedAt（不含匹配原文）
+  alt HIT 且存在 action=BLOCK 规则
+    API->>DB: 清理分片/隔离区、uploadStatus=NOT_STARTED、DLP_BLOCKED 事件 + DLP 拦截审计
+    API-->>FE: 400
+  end
+  API->>CR: encryptFile(payload.bin → payload.enc)
+  API->>DB: uploadStatus=COMPLETED、UPLOAD_COMPLETED 事件（含扫描结论摘要）
+```
+
+- **事务边界**：拦截场景需要把 `uploadStatus/扫描结论/事件/审计` 持久化后再返回 400，因此 `UploadService.complete`
+  用 `TransactionTemplate` 执行主体、成功提交后再抛 `ApiException`；不要在事务内抛异常，否则证据会被回滚。
+- **ClamAV**：`clamd` TCP INSTREAM（`zINSTREAM\0` + 4 字节大端长度分块 + 0 结束），响应 `stream: OK` / `<签名> FOUND` / `ERROR`；
+  连接/读取超时统一 `app.scan.clamav.timeout-ms`（默认 30s）。关闭（默认）或引擎不可用时分别返回 SKIPPED / ERROR，均不阻断。
+- **DLP**：`DlpService` 只抽取 `text/*` 与 PDF/Office/RTF/JSON/XML/CSV 等文档类型，二进制类型直接 SKIPPED（避免随机字节误报）；
+  抽取在单线程守护线程池中执行并设置 15s 超时。命中只保留 `{ruleName, severity, action, matchCount}`，`dlpDetail` 为规则名与次数摘要。
+- **处置**：病毒仅对 INFECTED 且 `app.scan.action=BLOCK` 阻断；DLP 仅命中的规则 `action=BLOCK` 时阻断；ERROR/SKIPPED 永不阻断。
+- **秒传**：复用源任务的扫描结论（同一份文件内容），不重复扫描。
+
 ## 4. 存储布局
 
 ```
@@ -223,6 +271,8 @@ storage/
 - 静态加密：KEK 环境变量注入，禁止落库/日志/UI 输出；DEK 仅存在于内存与被 KEK 包裹后的 `wrapped_key`。下载/批量 ZIP 由服务端解密，响应不暴露密钥字段。
 - crypto-erase：加密任务到期清理先删除文件再清空 `encryptionIv/wrappedKey`，此后即使密文被找回也无法解密；不得宣称历史明文覆写是物理安全擦除。
 - CORS 仅允许配置来源；上传限制单请求 64MB；分片上限 32MB；下载响应暴露 `Content-Disposition/Content-Range/Accept-Ranges`。
+- 病毒/DLP 结论只保存状态与摘要（病毒签名名、规则名与次数），**任何日志、审计、DTO、前端都不得出现文件内容或匹配原文**；
+  正则测试接口同样只返回是否匹配与次数。DLP 规则本身只对管理员可见。
 
 ## 7. 配置与部署
 
@@ -240,6 +290,12 @@ storage/
 | app.crypto.enabled | true | 新上传文件静态加密开关；关闭后新上传走明文兼容路径（历史密文仍可解密下载） |
 | app.crypto.key-version | 1 | 加密密钥版本，随文件记录；当前仅支持单 KEK，为未来轮换保留 |
 | CRYPTO_KEK（app.crypto.kek） | 空（派生开发默认值） | Base64 32 字节 KEK；**生产必须设置**，不进系统配置目录、不落库；丢失将无法解密历史文件 |
+| app.scan.clamav.enabled | false | ClamAV 病毒扫描开关；未部署 clamd 时保持关闭（扫描记录 SKIPPED，不阻断） |
+| app.scan.clamav.host / port | 127.0.0.1 / 3310 | clamd TCP 地址与端口 |
+| app.scan.clamav.timeout-ms | 30000 | 连接与读取超时 |
+| app.scan.action | WARN | 病毒命中处置：WARN 告警放行 / BLOCK 清理并拒绝上传完成（仅对 INFECTED 生效） |
+| app.dlp.enabled | true | DLP 检测总开关；关闭时记录 SKIPPED |
+| app.dlp.extract-limit-bytes | 5242880 | 文本抽取字节上限，超出部分不检测（详情会注明） |
 | app.transfer.default-expire-days | 7 | 默认有效期，0 为长期 |
 | app.transfer.default-max-downloads | 0 | 默认下载次数，0 为不限 |
 | app.notify.enabled | false | 邮件通知总开关 |
@@ -267,3 +323,7 @@ storage/
 - 留存清理：逐任务独立事务，单任务失败只记录日志并继续；文件删除与 `purgedAt` 同事务顺序执行，失败时下次扫描重试。清理后下载统一 403，令牌内容接口亦拒绝。
 - 解密失败（密文被篡改、KEK 不匹配）：流式响应中断并返回错误，不输出明文；KEK 丢失或轮换未迁移时历史密文不可恢复，只能依赖 KEK 备份。
 - 加密失败（写 payload.enc 异常）：清理隔离区并保持未上传状态，允许重新合片；不会留下半加密文件。
+- 病毒/DLP 拦截：清理分片与隔离区、`uploadStatus=NOT_STARTED`，保留扫描结论作为证据，写事件与审计后返回 400；重新上传会重新扫描。
+- ClamAV 不可用/超时：记录 `virusScanStatus=ERROR` 与原因并放行（默认不阻断）；如合规要求“引擎故障即拒绝”，应另行调整 `ScanPolicy` 并更新本规格。
+- DLP 抽取超时/类型不可抽取：记录 SKIPPED 并放行；抽取上限之外的尾部内容不会被检测（详情注明截断）。
+- 误报处理：DLP 种子规则全部 WARN；管理员可停用/调整规则或临时关闭 `app.dlp.enabled`，调整写审计。

@@ -29,5 +29,9 @@ public record BatchDto(
         List<TaskDto> children,
         BatchPermissionsDto permissions,
         String securityLevelCode,
-        String securityLevelName) {
+        String securityLevelName,
+        /** 子任务中是否存在病毒命中（INFECTED），用于列表红色徽标。 */
+        boolean virusAlert,
+        /** 子任务中是否存在 DLP 命中（HIT）。 */
+        boolean dlpAlert) {
 }

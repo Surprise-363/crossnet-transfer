@@ -91,6 +91,12 @@ const routes = [
         meta: { title: '密级管理' }
       },
       {
+        path: 'dlp',
+        name: 'admin-dlp',
+        component: () => import('../views/AdminDlpRulesView.vue'),
+        meta: { title: 'DLP 规则' }
+      },
+      {
         path: 'flows',
         name: 'admin-flows',
         component: () => import('../views/AdminFlowsView.vue'),

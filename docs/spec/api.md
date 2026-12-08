@@ -44,7 +44,7 @@ Base URL：`/api`。除登录外均需 `Authorization: Bearer <JWT>`。
 
 `permissions` 字段：`canUpload / canSubmit / canCancel / canApprove / canReject / canReceive / canDownload`，前端不得自行推断（`canDownload` 已包含有效期、次数与下载者 IP 属目标区域判断）。
 
-任务字段包含 `detectedMimeType`（合片后真实类型）、`expireAt`、`maxDownloads`、`downloadCount`、`assignedApproverId/Name`、`approvalDueAt`、`batchId`（所属批次，可空）、`dedupSourceTaskId` / `dedup`（秒传来源与标记）、`securityLevelCode/securityLevelName`（密级快照与展示名）、`purgedAt`（留存清理时间，非空表示文件已删除）、`encrypted`（是否以 AES-256-GCM 密文存储；不返回 IV/DEK 等密钥元数据）。
+任务字段包含 `detectedMimeType`（合片后真实类型）、`expireAt`、`maxDownloads`、`downloadCount`、`assignedApproverId/Name`、`approvalDueAt`、`batchId`（所属批次，可空）、`dedupSourceTaskId` / `dedup`（秒传来源与标记）、`securityLevelCode/securityLevelName`（密级快照与展示名）、`purgedAt`（留存清理时间，非空表示文件已删除）、`encrypted`（是否以 AES-256-GCM 密文存储；不返回 IV/DEK 等密钥元数据）、`virusScanStatus/virusScanDetail`、`dlpStatus/dlpDetail`（安全扫描结论与摘要，见 4.3；不含文件内容与匹配原文）。
 
 ### 3.1 断点续传下载细节
 
@@ -61,7 +61,7 @@ Base URL：`/api`。除登录外均需 `Authorization: Bearer <JWT>`。
 | POST | /tasks/{id}/upload/init | 发送人 | 返回 `{taskId,chunkSize,totalChunks,fileSize,uploadStatus,uploadedChunks}` |
 | GET | /tasks/{id}/upload/status | 发送人/管理员 | 含 `uploadedBytes`、`uploadedChunkCount`、任务状态 |
 | POST | /tasks/{id}/upload/chunks/{index} | 发送人 | multipart：`file`，可选 `sha256`；幂等 |
-| POST | /tasks/{id}/upload/complete | 发送人 | 合并并校验 SHA-256，清理分片 |
+| POST | /tasks/{id}/upload/complete | 发送人 | 合并并校验 SHA-256 → Tika 类型检测 → 病毒扫描 → DLP → 加密落盘。病毒/DLP 命中阻断策略时返回 400（隔离区与分片已清理、任务回 `NOT_STARTED`、扫描结论保留作为证据） |
 
 约束：
 - 分片大小必须等于服务端计算值（末片除外），否则 400。
@@ -82,7 +82,8 @@ Base URL：`/api`。除登录外均需 `Authorization: Bearer <JWT>`。
 | POST | /batches/{id}/receive | 接收人 | 对所有 TRANSFERRED 子任务确认接收 |
 | GET | /batches/{id}/download | 接收人 | 所有子任务必须 TRANSFERRED/RECEIVED；逐子任务执行目标区域 IP/有效期/次数校验并计数；ZIP 流式返回（UTF-8 中文名、同名追加 `(1)`）；加密子任务在服务端解密后写入 ZIP；审计仅记录一次“批量下载” |
 
-`BatchDto`：`id/batchNo/title/remark/sender*/receiver*/status/totalFiles/totalSize/completedUploads/createdAt/children/permissions/securityLevelCode/securityLevelName`。
+`BatchDto`：`id/batchNo/title/remark/sender*/receiver*/status/totalFiles/totalSize/completedUploads/createdAt/children/permissions/securityLevelCode/securityLevelName/virusAlert/dlpAlert`。
+`virusAlert`：任一子任务 `virusScanStatus=INFECTED`；`dlpAlert`：任一子任务 `dlpStatus=HIT`（仅用于列表红色徽标，批次不落库聚合）。
 `status` 为聚合派生值（不落库）：全员 RECEIVED→RECEIVED；全员 TRANSFERRED/RECEIVED→TRANSFERRED；存在 PENDING_APPROVAL→PENDING_APPROVAL；存在 REJECTED→REJECTED；存在 CANCELLED→CANCELLED；其余 DRAFT。
 `BatchPermissionsDto`：`canUpload/canSubmit/canCancel/canApprove/canReceive/canDownload`（批次级，前端不得自行推断）。
 子任务上传复用 `POST /tasks/{id}/upload/*`，前端顺序上传。
@@ -134,6 +135,7 @@ MailRecordDto 含 `retryCount`。
 | GET/POST/PUT/DELETE | /admin/roles[/{id}] | 角色 CRUD + permissionCodes |
 | GET/POST/PUT/DELETE | /admin/zones[/{id}] | 区域 CRUD（含 `ipRanges`/`excludeRanges`，CIDR 逗号或换行分隔） |
 | GET/POST/PUT/DELETE | /admin/security-levels[/{id}] | 密级 CRUD（见 4.2；内置或被任务/批次引用不可删除） |
+| GET/POST/PUT/DELETE | /admin/dlp-rules[/{id}] | DLP 规则 CRUD + `/test` 正则在线测试（见 4.3） |
 | GET/POST/PUT/DELETE | /admin/flows[/{id}] | 审批流 CRUD + nodes |
 | GET/PUT/POST | /admin/jobs[/{id}][/run] | 任务列表/启停周期/立即执行 |
 | GET | /admin/jobs/{code}/logs | 执行日志分页 |
@@ -155,3 +157,4 @@ FlowNode：`nodeOrder/name/approverType(PERMISSION|USER)/approverValue/signType(
 - 单文件下载使用 `src/utils/downloader.js` 的 `ResumableDownloader`（start 令牌 + 8MB Range 分块 + 进度/续传 + SHA-256 校验），页面组件为 `DownloadDialog`；`src/api/http.js` 的 `downloadFile` 仍保留（旧整文件接口）。
 - 批量 ZIP 下载使用 `src/api/http.js` 的 `downloadBatchZip`（整体缓冲，不支持续传）。
 - 密级选项使用 `src/composables/useSecurityLevels.js`（会话内缓存 `/security-levels`，管理端变更后 refresh）；新建任务/批量下拉默认 B，任务/批次列表与详情展示密级标签；管理端页面 `/admin/levels`（`AdminSecurityLevelsView`）为密级 CRUD。
+- 病毒/DLP：管理端 `/admin/dlp`（`AdminDlpRulesView`）为规则 CRUD + 正则在线测试（`dlpApi`）；任务详情安全证据卡与传输/批量列表徽标展示 `virusScanStatus`/`dlpStatus`，不再显示“未接入”。

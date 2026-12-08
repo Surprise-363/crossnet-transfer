@@ -16,6 +16,7 @@ import com.crossnet.transfer.security.CurrentUser;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
@@ -28,12 +29,16 @@ import java.nio.file.StandardCopyOption;
 import java.security.DigestOutputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Instant;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.UUID;
 
 @Service
 public class UploadService {
+
+    private static final int MAX_VIRUS_DETAIL = 500;
+    private static final int MAX_DLP_DETAIL = 2000;
 
     private final TransferTaskRepository taskRepository;
     private final ChunkRecordRepository chunkRecordRepository;
@@ -43,6 +48,10 @@ public class UploadService {
     private final FileTypeGuard fileTypeGuard;
     private final TaskEventService taskEventService;
     private final CryptoService cryptoService;
+    private final VirusScanner virusScanner;
+    private final DlpService dlpService;
+    private final ScanPolicy scanPolicy;
+    private final TransactionTemplate transactionTemplate;
 
     public UploadService(TransferTaskRepository taskRepository,
                          ChunkRecordRepository chunkRecordRepository,
@@ -51,7 +60,11 @@ public class UploadService {
                          AuditService auditService,
                          FileTypeGuard fileTypeGuard,
                          TaskEventService taskEventService,
-                         CryptoService cryptoService) {
+                         CryptoService cryptoService,
+                         VirusScanner virusScanner,
+                         DlpService dlpService,
+                         ScanPolicy scanPolicy,
+                         TransactionTemplate transactionTemplate) {
         this.taskRepository = taskRepository;
         this.chunkRecordRepository = chunkRecordRepository;
         this.storageService = storageService;
@@ -60,6 +73,10 @@ public class UploadService {
         this.fileTypeGuard = fileTypeGuard;
         this.taskEventService = taskEventService;
         this.cryptoService = cryptoService;
+        this.virusScanner = virusScanner;
+        this.dlpService = dlpService;
+        this.scanPolicy = scanPolicy;
+        this.transactionTemplate = transactionTemplate;
     }
 
     @Transactional
@@ -145,11 +162,38 @@ public class UploadService {
         return currentProgress(task);
     }
 
-    @Transactional
+    /**
+     * 合片完成：合并 → SHA-256 → Tika 类型 → 病毒扫描 → DLP → 加密落盘。
+     *
+     * 处置拦截（高危类型/病毒/DLP）需要把 uploadStatus、扫描结论、事件与审计持久化后再返回 400，
+     * 因此业务主体在 TransactionTemplate 内提交，异常在任何写入之后抛出，不会被回滚。
+     */
     public CompleteUploadResponse complete(Long taskId) {
+        CompleteOutcome outcome = transactionTemplate.execute(status -> attemptComplete(taskId));
+        if (outcome == null) {
+            throw new ApiException(HttpStatus.INTERNAL_SERVER_ERROR, "合并上传失败，请重试");
+        }
+        if (outcome.blockMessage() != null) {
+            throw ApiException.badRequest(outcome.blockMessage());
+        }
+        return outcome.response();
+    }
+
+    private record CompleteOutcome(CompleteUploadResponse response, String blockMessage) {
+
+        static CompleteOutcome completed(CompleteUploadResponse response) {
+            return new CompleteOutcome(response, null);
+        }
+
+        static CompleteOutcome blocked(String message) {
+            return new CompleteOutcome(null, message);
+        }
+    }
+
+    private CompleteOutcome attemptComplete(Long taskId) {
         TransferTask task = requireEditable(taskId);
         if (task.getUploadStatus() == UploadStatus.COMPLETED) {
-            return new CompleteUploadResponse(task.getFileSha256(), task.getFileSize());
+            return CompleteOutcome.completed(new CompleteUploadResponse(task.getFileSha256(), task.getFileSize()));
         }
         List<Integer> uploaded = reconcile(task);
         if (uploaded.size() != task.getTotalChunks()) {
@@ -165,33 +209,62 @@ public class UploadService {
 
         String detectedMime = fileTypeGuard.detect(storageService.payloadPath(taskId));
         if (fileTypeGuard.isDangerous(detectedMime)) {
-            chunkRecordRepository.deleteByTaskId(taskId);
-            storageService.deleteQuarantine(taskId);
-            task.setUploadStatus(UploadStatus.NOT_STARTED);
-            task.setQuarantinePath(null);
+            cleanupQuarantine(task);
             task.setDetectedMimeType(null);
-            clearEncryption(task);
             taskRepository.save(task);
             auditService.record("文件类型拦截", "TASK", task.getId(),
                     task.getTaskNo() + " 检测到高危类型 " + detectedMime + "，文件已清理");
             taskEventService.recordCurrent(task, "TYPE_BLOCKED",
                     "检测到高危类型 " + detectedMime + "，文件已清理");
-            throw ApiException.badRequest("检测到高危文件类型（" + detectedMime + "），已拦截并清理，请更换文件");
+            return CompleteOutcome.blocked("检测到高危文件类型（" + detectedMime + "），已拦截并清理，请更换文件");
         }
 
         Path payload = storageService.payloadPath(taskId);
+
+        // 1) 病毒扫描（明文、加密前）；默认关闭 → SKIPPED，不阻断。
+        VirusScanner.ScanResult virus = virusScanner.scan(payload);
+        Instant scannedAt = Instant.now();
+        task.setVirusScanStatus(virus.status());
+        task.setVirusScanDetail(truncate(virus.detail(), MAX_VIRUS_DETAIL));
+        task.setVirusScannedAt(scannedAt);
+        if (scanPolicy.virusBlocking(virus)) {
+            cleanupQuarantine(task);
+            task.setDetectedMimeType(detectedMime);
+            taskRepository.save(task);
+            String detail = truncate(virus.detail(), 200);
+            auditService.record("病毒拦截", "TASK", task.getId(),
+                    task.getTaskNo() + " 病毒扫描命中（" + detail + "），文件已清理，处置 BLOCK");
+            taskEventService.recordCurrent(task, "VIRUS_BLOCKED",
+                    "病毒扫描命中：" + detail + "，已按 app.scan.action=BLOCK 清理文件");
+            return CompleteOutcome.blocked("文件病毒扫描命中（" + detail + "），已拦截并清理，请更换文件或联系管理员");
+        }
+
+        // 2) DLP 敏感内容检测（同一明文 payload）；命中 BLOCK 规则才阻断。
+        DlpScanResult dlp = dlpService.scan(payload, detectedMime);
+        task.setDlpStatus(dlp.status());
+        task.setDlpDetail(truncate(dlp.detail(), MAX_DLP_DETAIL));
+        task.setDlpScannedAt(scannedAt);
+        if (scanPolicy.dlpBlocking(dlp)) {
+            cleanupQuarantine(task);
+            task.setDetectedMimeType(detectedMime);
+            taskRepository.save(task);
+            String summary = truncate(dlp.summary(), 300);
+            auditService.record("DLP 拦截", "TASK", task.getId(),
+                    task.getTaskNo() + " DLP 命中（" + summary + "），文件已清理");
+            taskEventService.recordCurrent(task, "DLP_BLOCKED",
+                    "DLP 命中：" + summary + "，已按规则动作 BLOCK 清理文件");
+            return CompleteOutcome.blocked("文件命中 DLP 敏感规则（" + summary + "），已拦截并清理，请脱敏后重新上传");
+        }
+
+        // 3) 加密落盘（扫描全部在加密前完成）。
         boolean encrypted = cryptoService.enabled();
         if (encrypted) {
-            // 明文校验通过后立即加密：密文写 payload.enc，随后删除明文 payload。
             Path encTarget = storageService.encryptedPayloadPath(taskId);
             CryptoService.EncryptedFile info = cryptoService.encryptFile(payload, encTarget);
             try {
                 Files.deleteIfExists(payload);
             } catch (IOException ex) {
-                storageService.deleteQuarantine(taskId);
-                clearEncryption(task);
-                task.setUploadStatus(UploadStatus.NOT_STARTED);
-                task.setQuarantinePath(null);
+                cleanupQuarantine(task);
                 taskRepository.save(task);
                 throw new ApiException(HttpStatus.INTERNAL_SERVER_ERROR, "清理明文文件失败，请重试上传");
             }
@@ -210,12 +283,23 @@ public class UploadService {
 
         chunkRecordRepository.deleteByTaskId(taskId);
         storageService.deleteChunks(taskId);
+        String scanText = " 病毒扫描=" + virus.status() + " DLP=" + dlp.status();
         auditService.record("上传完成", "TASK", task.getId(),
                 task.getTaskNo() + " " + task.getFileName() + " SHA-256=" + actualSha + " 类型=" + detectedMime
-                        + (encrypted ? " 已加密存储（AES-256-GCM）" : ""));
+                        + scanText + (encrypted ? " 已加密存储（AES-256-GCM）" : ""));
         taskEventService.recordCurrent(task, "UPLOAD_COMPLETED",
-                "SHA-256 校验通过，真实类型 " + detectedMime + (encrypted ? "，已加密存储" : ""));
-        return new CompleteUploadResponse(actualSha, task.getFileSize());
+                "SHA-256 校验通过，真实类型 " + detectedMime + "，病毒扫描 " + virus.status()
+                        + "，DLP " + dlp.status() + (encrypted ? "，已加密存储" : ""));
+        return CompleteOutcome.completed(new CompleteUploadResponse(actualSha, task.getFileSize()));
+    }
+
+    /** 拦截后清理：分片记录、隔离区（含明文/密文）与加密元数据，任务回到未上传状态。 */
+    private void cleanupQuarantine(TransferTask task) {
+        chunkRecordRepository.deleteByTaskId(task.getId());
+        storageService.deleteQuarantine(task.getId());
+        task.setUploadStatus(UploadStatus.NOT_STARTED);
+        task.setQuarantinePath(null);
+        clearEncryption(task);
     }
 
     /** 清除加密元数据（切回明文/拦截/重新上传时调用），确保不会把旧密钥带到新文件。 */
@@ -271,5 +355,12 @@ public class UploadService {
         } catch (IOException ex) {
             throw new UncheckedIOException(ex);
         }
+    }
+
+    private static String truncate(String value, int max) {
+        if (value == null) {
+            return null;
+        }
+        return value.length() <= max ? value : value.substring(0, Math.max(0, max - 1)) + "…";
     }
 }

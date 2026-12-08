@@ -19,12 +19,16 @@
 
 **管理端（`/admin`，ADMIN）**
 - 系统信息、系统配置（运行时生效）
-- 用户、角色（权限点）、区域（CIDR）、审批流、定时任务
+- 用户、角色（权限点）、区域（CIDR）、密级、审批流、定时任务
+- DLP 规则库（正则 + 在线测试）、病毒扫描结论查看
 - 邮件模板与发送记录（失败自动重试/人工重发）
 - 统计看板、审计日志
 
 **安全与管控**
 - 高危扩展名拦截 + Tika 真实类型识别
+- ClamAV 病毒扫描（默认关闭 → SKIPPED，可配置告警/阻断）
+- DLP 正则规则库（默认告警、可配置阻断；摘要不回显原文）
+- 密级体系（A/B/C/D）贯穿任务、审批流选择与留存期限
 - IP 驱动区域：区域配置 CIDR（可重叠），通道为有序区域对（src→dst）
 - 下载必须满足：当前 IP 解析到任务目标区域
 - 反代 XFF 防伪造（nginx 边缘覆盖 + 后端可信代理解析）
@@ -63,8 +67,8 @@ start-frontend.cmd
 ## 测试
 
 ```powershell
-npm test                                   # 后端 67 + 前端 26 单测/集成测试
-node scripts/e2e-test.mjs                  # 端到端 48 项断言（需后端运行）
+npm test                                   # 后端 106 + 前端 41 单测/集成测试
+node scripts/e2e-test.mjs                  # 端到端 89 项断言（需后端运行）
 powershell -File scripts/verify-all.ps1    # 单测 + 构建 + E2E 全量门禁
 ```
 
@@ -127,7 +131,8 @@ tools/          本地 Maven（gitignore）
 
 - 单服务双端模拟跨网摆渡；真实双节点中继待实现
 - 会签 `signType=ALL` 暂按或签（ANY）处理
-- 病毒扫描/DLP/通道 IP 策略（除区域 CIDR 外）尚未接入
+- ClamAV 默认关闭，需在 BE 节点部署 clamd 并开启；DLP 无 OCR、不扫描压缩包内嵌套文件，二进制类型为 SKIPPED
+- 在线预览与动态水印尚未实现（下一批 C）
 - 加密仅支持单 KEK：生产必须设置并备份 `app.crypto.kek`，丢失将无法解密历史文件；Range 解密需从文件头开始（有性能损耗）
 - 历史明文文件到期清理为随机覆写（legacy overwrite），不等同物理安全擦除
 

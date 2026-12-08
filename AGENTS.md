@@ -68,19 +68,19 @@ backend/                 Spring Boot 后端
   src/main/java/com/crossnet/transfer/
     common/              ApiResponse、异常、全局处理
     config/              SecurityConfig、DataSeeder、Rbac/Flow/Job/Mail/安全级初始化
-    controller/          auth/tasks/upload/batches/users/audit/security-levels
+    controller/          auth/tasks/upload/batches/users/audit/security-levels/dlp-rules
     dto/                 请求/响应 record
-    entity/              JPA 实体与枚举（含 SecurityLevel）
+    entity/              JPA 实体与枚举（含 SecurityLevel / DlpRule / ScanStatus / DlpSeverity / DlpAction）
     repository/          Spring Data JPA
     security/            JWT、CustomUserDetails、CurrentUser、IpUtil（CIDR）、ClientIpResolver（可信代理/XFF）
-    service/             Task/Upload/Batch/Storage/User/Audit/FileTypeGuard/DownloadPolicy/Stats/Notification/ApprovalTimeout/Mail/TaskEvent/SecurityLevel/RetentionCleanup/Crypto
+    service/             Task/Upload/Batch/Storage/User/Audit/FileTypeGuard/DownloadPolicy/Stats/Notification/ApprovalTimeout/Mail/TaskEvent/SecurityLevel/RetentionCleanup/Crypto/ClamAvScanner(VirusScanner)/DlpService/DlpRuleService/ScanPolicy
   src/test/java/         后端单元测试 + MockMvc 集成测试（H2）
   src/test/resources/    application-test.yml（H2 MySQL 模式）
 frontend/                Vue 3 前端
   src/api/               axios 封装与 API 集合
   src/components/        UploadDialog、TaskDetailDrawer、TaskStatusTag、DownloadDialog
   src/composables/       useWideScreen、useZones、useSecurityLevels
-  src/views/             登录、工作台、传输、批量传输、审批工作台、接收箱、统计看板、用户、邮件、审计、密级管理
+  src/views/             登录、工作台、传输、批量传输、审批工作台、接收箱、统计看板、用户、邮件、审计、密级管理、DLP 规则
   src/utils/             格式化、Chunker（断点续传上传）、downloader（Range 下载/断点记录）
 scripts/                 e2e 验收、构建验证、数据清理 SQL
 sql/init.sql             建库脚本（表由 JPA 自动创建）
@@ -116,6 +116,7 @@ docs/                    spec / decisions / tasks
 23. 密级：`TransferTask`/`TransferBatch` 只保存 `securityLevelCode` 快照（密级改名/停用不影响历史任务，展示名回退 code）。创建未指定密级时取 `ConfigService app.security.default-level`（默认 B），必须存在且启用；批量子任务一律继承批次密级（不重新解析）。审批流选择顺序：请求 `flowCode` → 密级 `defaultFlowCode` → `app.approval.default-flow`；显式/密级指定必须存在且启用。
 24. 有效期与留存清理：请求 `expireDays` 优先（0=无到期），否则按密级 `retentionDays`（0=永久）；只有 `status∈{TRANSFERRED,RECEIVED}`、`expireAt<=now`、`purgedAt` 为空的到期任务可被 `retention-cleanup` 清理。清理须：删除 released 文件 → `releasedPath=null` → `purgedAt=now` → 写 `RETENTION_PURGED` 事件与“留存清理”审计；清理后下载（含 download/start 与令牌内容）返回 403 且 `permissions.canDownload=false`。加密任务删除密文并清空 `encryptionIv/wrappedKey`（crypto-erase）；历史明文任务仅在 `secureDelete` 密级下随机覆写后删除（legacy overwrite），不得宣称物理擦除。
 25. 静态加密（B1b）：新上传在 SHA-256/Tika 通过后必须由 `CryptoService` 以 AES-256-GCM 加密（每文件随机 DEK + 文件 IV），明文 `payload.bin` 必须删除；`encrypted=true` 且 `encryptionIv/wrappedKey` 非空。KEK 只经环境变量 `app.crypto.kek` 注入，禁止落库、写日志、进配置目录或任何 DTO；`wrappedKey` 仅存 KEK 包裹后的 DEK。所有下载路径（旧 GET、令牌 Range、批量 ZIP）必须经解密流；Range 从头解密并丢弃 skip 字节，`Content-Length` 用明文 `fileSize`。旧密钥/元数据不得跨文件复用，秒传复制密文时同步复制加密元数据。
+26. 安全扫描（B2）：`UploadService.complete` 必须在 Tika 检测后、加密前对明文 payload 依次执行 `VirusScanner`（默认关闭 → SKIPPED）与 `DlpService`，结论写 `virusScanStatus/Detail/ScannedAt`、`dlpStatus/Detail/ScannedAt`（detail ≤500/≤2000，不含文件内容或匹配原文）。处置只在“命中”时阻断：病毒 `INFECTED` 且 `app.scan.action=BLOCK`、DLP `HIT` 且命中规则 `action=BLOCK`；ERROR/SKIPPED 永不阻断。阻断必须清理分片与隔离区、`uploadStatus=NOT_STARTED`、写 `VIRUS_BLOCKED`/`DLP_BLOCKED` 事件与“病毒拦截”/“DLP 拦截”审计，且证据必须在返回 400 前提交（`TransactionTemplate`，禁止事务内抛异常回滚）。批量子任务逐文件扫描；秒传复制源任务结论。DLP 规则只经 `DlpRuleService`/`/api/admin/dlp-rules` 管理（admin:access）并写审计。
 
 ## 6. 编码规范
 
@@ -151,6 +152,10 @@ docs/                    spec / decisions / tasks
 - 默认密级（`app.security.default-level`，默认 B）不允许停用/删除；修改该配置前先确认存在启用的替代密级，否则创建任务会 400。
 - 留存清理必须走 `JobScheduler` 注册表（handler code=`retention-cleanup`），且按任务独立事务，单个失败只记日志不中断其它任务；清理后不要复用 released 路径。
 - 密级种子（`SecurityLevelInitializer`，@Order 15）必须先于 DataSeeder；新增内置密级需保持幂等（existsByCode 跳过），不要把 code 写死进业务逻辑（默认值统一读 ConfigService）。
+- 安全扫描管线顺序不可调换：SHA-256 → Tika → 病毒扫描 → DLP → 加密。DLP 只抽取文本/文档（无 OCR、不扫压缩包内嵌套），二进制类型返回 SKIPPED 而非 CLEAN；病毒扫描默认关闭，`ClamAV` 连接失败记录 ERROR 并放行。
+- 扫描拦截的 400 必须在事务提交之后抛出（`UploadService.complete` 用 `TransactionTemplate`）。若改回 `@Transactional` + 事务内抛 `ApiException`，`uploadStatus`、扫描结论、`VIRUS_BLOCKED/DLP_BLOCKED` 事件与审计全部回滚，只剩文件被删除。
+- 不得在任何日志/审计/DTO/前端输出文件内容或 DLP 匹配原文；`dlpDetail` 只写规则名/次数，`/admin/dlp-rules/test` 只返回 `{matched,matchCount}`。规则 `pattern` 必须可编译，规则名唯一，变更写审计。
+- 扫描/加密相关的测试用 `@TestConfiguration @Primary` 替换 `VirusScanner`（不要启动真实 clamd）；`ScanDlpIntegrationTest` 使用独立 H2 库与临时存储，避免与既有加密/明文测试互相影响。
 
 ## 8. 变更协议（AI 开发流程）
 

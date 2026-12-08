@@ -360,6 +360,13 @@ public class TaskService {
                 task.setEncryptionIv(source.isEncrypted() ? source.getEncryptionIv() : null);
                 task.setWrappedKey(source.isEncrypted() ? source.getWrappedKey() : null);
                 task.setKeyVersion(source.isEncrypted() ? source.getKeyVersion() : 1);
+                // 复用源文件的扫描结论（源文件上传时已扫描过，密文内容一致）
+                task.setVirusScanStatus(source.getVirusScanStatus());
+                task.setVirusScanDetail(source.getVirusScanDetail());
+                task.setVirusScannedAt(source.getVirusScannedAt());
+                task.setDlpStatus(source.getDlpStatus());
+                task.setDlpDetail(source.getDlpDetail());
+                task.setDlpScannedAt(source.getDlpScannedAt());
                 taskRepository.save(task);
                 auditService.record("秒传", "TASK", task.getId(), task.getTaskNo() + " 命中已摆渡文件，复用任务 "
                         + source.getTaskNo() + "（SHA-256=" + task.getFileSha256() + "），跳过上传"
@@ -1017,7 +1024,11 @@ public class TaskService {
                 task.getSecurityLevelCode(),
                 securityLevelService.levelName(task.getSecurityLevelCode()),
                 task.getPurgedAt(),
-                task.isEncrypted());
+                task.isEncrypted(),
+                task.getVirusScanStatus() == null ? null : task.getVirusScanStatus().name(),
+                task.getVirusScanDetail(),
+                task.getDlpStatus() == null ? null : task.getDlpStatus().name(),
+                task.getDlpDetail());
     }
 
     /** 任务存的是区域 code 快照，展示名按当前区域配置解析；区域已删除时回退为 code。 */

@@ -60,6 +60,23 @@ erDiagram
     varchar encryption_iv "文件 IV（Base64 12 字节），加密任务必填"
     varchar wrapped_key "Base64(wrapIv||wrappedDek)，清空即 crypto-erase"
     int key_version "加密密钥版本，默认 1"
+    varchar virus_scan_status "CLEAN/INFECTED/ERROR/SKIPPED，可空（历史任务未扫描）"
+    varchar virus_scan_detail "病毒签名等摘要，≤500，不含文件内容"
+    datetime virus_scanned_at
+    varchar dlp_status "CLEAN/HIT/ERROR/SKIPPED，可空"
+    varchar dlp_detail "规则名与次数摘要，≤2000，不含匹配原文"
+    datetime dlp_scanned_at
+  }
+  DLP_RULE {
+    bigint id PK
+    varchar name UK "规则名，命中摘要/审计使用"
+    varchar pattern "Java 正则，必须可编译"
+    varchar severity "LOW/MEDIUM/HIGH"
+    varchar action "WARN/BLOCK"
+    boolean enabled
+    varchar description
+    datetime created_at
+    datetime updated_at
   }
   SECURITY_LEVEL {
     bigint id PK
@@ -169,6 +186,9 @@ erDiagram
 | TaskStatus | DRAFT / PENDING_APPROVAL / REJECTED / TRANSFERRED / RECEIVED / CANCELLED |
 | UploadStatus | NOT_STARTED / UPLOADING / COMPLETED |
 | ApprovalAction | APPROVE / REJECT / DELEGATE |
+| ScanStatus | CLEAN / INFECTED / HIT / ERROR / SKIPPED（病毒用 CLEAN/INFECTED，DLP 用 CLEAN/HIT，共用 ERROR/SKIPPED） |
+| DlpSeverity | LOW / MEDIUM / HIGH |
+| DlpAction | WARN / BLOCK |
 
 ## 3. 任务状态机
 
@@ -216,6 +236,9 @@ stateDiagram-v2
 21. 清理：`purged_at` 非空的任务 `released_path` 必须为空且文件已删除；`TRANSFERRED/RECEIVED` 且 `expire_at<=now` 且未清理才进入清理候选；清理后下载 403、`permissions.canDownload=false`。
 22. 加密：新上传在 SHA-256/Tika 通过后必须落盘为密文（`encrypted=true` 且 `encryption_iv/wrapped_key` 非空），明文 `payload.bin` 必须删除；`encrypted=true` 的任务下载/批量 ZIP 必须经 `CryptoService` 解密流。
 23. 清理语义：加密任务删除密文并清空 `encryption_iv/wrapped_key`（crypto-erase，`encrypted` 保留为历史标记）；历史明文任务仅当密级 `secure_delete=true` 时随机覆写后删除（legacy overwrite，非物理擦除）。清理后不得再解密或下载。
+24. 安全扫描：合片后、加密前的明文 payload 必须完成病毒扫描与 DLP（关闭时记为 SKIPPED）；`virus_scan_detail ≤500`、`dlp_detail ≤2000`，两者均不得包含文件内容或匹配原文；秒传任务复制源任务的扫描结论。
+25. 扫描阻断：仅当病毒 `INFECTED` 且 `app.scan.action=BLOCK`，或 DLP `HIT` 且命中规则 `action=BLOCK` 时阻断。阻断必须清理分片与隔离区、`upload_status=NOT_STARTED`、`quarantine_path` 置空、写 `VIRUS_BLOCKED`/`DLP_BLOCKED` 事件与审计；扫描结论保留作为证据。ERROR/SKIPPED 永不阻断。
+26. DLP 规则：`pattern` 必须可编译（创建/修改时校验），`name` 唯一；非法正则的运行期规则在匹配时跳过并计入详情；规则变更必须写审计。
 
 ## 5. 索引与容量
 

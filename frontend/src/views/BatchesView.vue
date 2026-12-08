@@ -510,6 +510,12 @@ onMounted(() => {
       <el-table-column label="标题" min-width="150" show-overflow-tooltip>
         <template #default="{ row }">
           <div>{{ row.title }}</div>
+          <div v-if="row.virusAlert || row.dlpAlert" style="margin-top: 2px">
+            <el-tag v-if="row.virusAlert" type="danger" size="small" effect="dark">含病毒命中</el-tag>
+            <el-tag v-if="row.dlpAlert" type="danger" size="small" effect="plain" style="margin-left: 4px">
+              含 DLP 命中
+            </el-tag>
+          </div>
           <div v-if="row.remark" class="muted" style="font-size: 12px">{{ row.remark }}</div>
         </template>
       </el-table-column>
@@ -756,6 +762,12 @@ onMounted(() => {
               <template #default="{ row }">
                 <span>{{ row.fileName }}</span>
                 <el-tag v-if="row.dedup" type="success" size="small" effect="plain" style="margin-left: 6px">秒传</el-tag>
+                <el-tag v-if="row.virusScanStatus === 'INFECTED'" type="danger" size="small" effect="dark" style="margin-left: 6px">
+                  病毒
+                </el-tag>
+                <el-tag v-if="row.dlpStatus === 'HIT'" type="danger" size="small" effect="plain" style="margin-left: 6px">
+                  DLP
+                </el-tag>
               </template>
             </el-table-column>
             <el-table-column label="大小" width="90">

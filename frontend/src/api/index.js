@@ -121,3 +121,13 @@ export const adminApi = {
   configCatalog: () => http.get('/admin/config'),
   updateConfig: (key, value) => http.put('/admin/config', { key, value })
 }
+
+export const dlpApi = {
+  // DLP 规则库（admin:access）：规则 CRUD 与正则在线测试
+  list: () => http.get('/admin/dlp-rules'),
+  create: (payload) => http.post('/admin/dlp-rules', payload),
+  update: (id, payload) => http.put(`/admin/dlp-rules/${id}`, payload),
+  remove: (id) => http.delete(`/admin/dlp-rules/${id}`),
+  // 只返回 {matched,matchCount}，不返回匹配原文
+  test: (pattern, sample) => http.post('/admin/dlp-rules/test', { pattern, sample })
+}
