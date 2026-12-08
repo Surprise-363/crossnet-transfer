@@ -3,7 +3,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import ElementPlus from 'element-plus'
 import * as ElementPlusIconsVue from '@element-plus/icons-vue'
 import BatchesView from './BatchesView.vue'
-import { batchApi, channelApi, userApi, zoneApi } from '../api'
+import { batchApi, channelApi, securityLevelApi, userApi, zoneApi } from '../api'
 
 vi.mock('../api', () => ({
   batchApi: {
@@ -17,7 +17,8 @@ vi.mock('../api', () => ({
   },
   channelApi: { list: vi.fn() },
   userApi: { options: vi.fn() },
-  zoneApi: { list: vi.fn() }
+  zoneApi: { list: vi.fn() },
+  securityLevelApi: { options: vi.fn() }
 }))
 
 vi.mock('../api/http', () => ({
@@ -40,6 +41,8 @@ const batch = {
   totalSize: 2 * 1024 * 1024,
   completedUploads: 2,
   createdAt: '2026-12-08T08:00:00Z',
+  securityLevelCode: 'C',
+  securityLevelName: '秘密',
   permissions: { canUpload: false, canSubmit: false, canCancel: true, canApprove: false, canReceive: false, canDownload: false },
   children: []
 }
@@ -55,6 +58,10 @@ describe('BatchesView', () => {
     zoneApi.list.mockResolvedValue([])
     channelApi.list.mockResolvedValue({ zones: [], channels: [] })
     userApi.options.mockResolvedValue([])
+    securityLevelApi.options.mockResolvedValue([
+      { code: 'B', name: '内部', sortOrder: 20, retentionDays: 90 },
+      { code: 'C', name: '秘密', sortOrder: 30, retentionDays: 180 }
+    ])
     batchApi.list.mockResolvedValue({ items: [batch], total: 1, page: 1, size: 10 })
 
     const wrapper = render()
@@ -66,6 +73,7 @@ describe('BatchesView', () => {
     expect(text).toContain('季度资料归档')
     expect(text).toContain('2 个文件')
     expect(text).toContain('待审批')
+    expect(text).toContain('C · 秘密')
     expect(text).toContain('取消')
   })
 
@@ -73,6 +81,9 @@ describe('BatchesView', () => {
     zoneApi.list.mockResolvedValue([])
     channelApi.list.mockResolvedValue({ zones: [], channels: [] })
     userApi.options.mockResolvedValue([])
+    securityLevelApi.options.mockResolvedValue([
+      { code: 'B', name: '内部', sortOrder: 20, retentionDays: 90 }
+    ])
     batchApi.list.mockResolvedValue({ items: [], total: 0, page: 1, size: 10 })
 
     const wrapper = render()

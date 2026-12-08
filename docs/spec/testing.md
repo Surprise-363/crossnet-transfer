@@ -7,11 +7,11 @@
 | 层级 | 范围 | 技术 | 命令 | 数量基线 |
 |---|---|---|---|---|
 | 后端单元 | 存储/JWT（含下载令牌）/下载策略/类型检测/邮件模板记录/通知/超时/邮件重试/任务调度 | JUnit 5 + 临时目录 + Mockito | `mvn test` | 约 41 |
-| 后端集成 | 全流程 + 转审/事件/统计/限制/RBAC/区域/审批流多级/定时任务/旧库迁移 + 批量/ZIP/秒传 + Range 断点续传下载 | Spring Boot + MockMvc + H2(MySQL 模式，独立库隔离) | `mvn test` | 约 16 |
-| 前端单元 | 格式化/下载策略/事件映射/上传器/下载器（Range 续传）/状态标签/useZones/审批流页/定时任务页/批量页 | Vitest + jsdom + Vue Test Utils | `npm test` | 32 |
-| 端到端 | 真实 MySQL + 真实 HTTP 多账号全流程 + 转审/事件/统计/类型/限制/邮件模板 + Range 下载/批量 ZIP/秒传 | Node 原生 fetch | `node scripts/e2e-test.mjs` | 67 断言 |
+| 后端集成 | 全流程 + 转审/事件/统计/限制/RBAC/区域/审批流多级/定时任务/旧库迁移 + 批量/ZIP/秒传 + Range 断点续传下载 + 密级/留存清理 | Spring Boot + MockMvc + H2(MySQL 模式，独立库隔离) | `mvn test` | 约 20 |
+| 前端单元 | 格式化/下载策略/事件映射/上传器/下载器（Range 续传）/状态标签/useZones/useSecurityLevels/审批流页/定时任务页/批量页/密级管理页 | Vitest + jsdom + Vue Test Utils | `npm test` | 37 |
+| 端到端 | 真实 MySQL + 真实 HTTP 多账号全流程 + 转审/事件/统计/类型/限制/邮件模板 + Range 下载/批量 ZIP/秒传 + 密级/留存 | Node 原生 fetch | `node scripts/e2e-test.mjs` | 80 断言 |
 
-后端合计 70 项测试全绿；前端 32 项全绿；E2E 67 项断言全绿。
+后端合计 74 项测试全绿；前端 37 项全绿；E2E 80 项断言全绿。
 
 ## 2. 一键命令
 
@@ -48,6 +48,7 @@ ssh root@192.168.113.101 'set -a; . /root/mysql-root.env; set +a; docker exec -i
 - 前端断点续传逻辑改动：必须覆盖 `uploader.test.js` 的续传/完成/大小不符三种路径。
 - 下载器改动：必须覆盖 `downloader.test.js` 的 Range 分块/断点续传/SHA 不符/令牌失败/内存上限路径。
 - 批量与秒传改动：`BatchFlowIntegrationTest` 覆盖创建→上传→提交→审批→接收→ZIP 与秒传；Range 下载由 `DownloadResumeIntegrationTest` 覆盖；E2E 另做真实 MySQL 校验。
+- 密级与留存改动：`SecurityLevelRetentionIntegrationTest` 覆盖密级 CRUD/删除保护、默认密级与按密级选流程、显式 expireDays 覆盖留存、`retention-cleanup` 清理（直接置 expireAt 为过去并调用 `RetentionCleanupService.purgeDue()`）、清理后下载 403、事件/审计、批量子任务继承；前端 `useSecurityLevels.test.js` 与 `AdminSecurityLevelsView.test.js` 覆盖默认密级、标签与 CRUD 页。
 - API 行为变化：同步 `docs/spec/api.md` 与 `scripts/e2e-test.mjs`。
 - 测试不得依赖执行顺序；不得写入真实 `storage/`；不得依赖手工数据。
 
@@ -72,3 +73,6 @@ ssh root@192.168.113.101 'set -a; . /root/mysql-root.env; set +a; docker exec -i
 - MockMvc 测流式响应（`StreamingResponseBody`）需 `asyncDispatch`；异步派发会重走过滤器链，`JwtAuthFilter` 已对 async 派发重新认证（`shouldNotFilterAsyncDispatch=false`）。
 - E2E 的 ZIP 断言用内置最小解析器（deflate/store），不引入第三方依赖。
 - 断点续传下载计数只在 start +1：断言 `downloadCount` 时不要按 Range 请求次数计算。
+- 密级/留存测试依赖内置密级种子（SecurityLevelInitializer，@Order(15)）先于 DataSeeder 执行；测试库中 B 的默认留存 90 天，显式 expireDays 会覆盖它。
+- 留存清理集成测试使用独立 H2 库 `crossnet_level_test` 与临时存储目录，直接调用 `RetentionCleanupService.purgeDue()`，不依赖调度器定时触发。
+- E2E 中密级管理会创建并删除 `E2E_LEVEL_*` 自定义密级；内置密级删除被拒，普通用户访问 `/admin/security-levels` 被拒。

@@ -35,9 +35,10 @@ flowchart LR
 | 任务调度 | 注册表 + 周期调度 + 日志 | JobScheduler / JobService / JobHandler / MailRetryService |
 | 批量传输 | 父任务 + 子任务编排、聚合状态、ZIP 打包 | BatchService / BatchController / TransferBatch |
 | 断点续传下载 | start 令牌 + Range 分段 + 增量 SHA-256 | TaskService（startDownload/authorizeDownloadContent）/ JwtService.DownloadToken / ResumableDownloader |
+| 密级与留存 | 密级配置、创建时密级/审批流/有效期解析、到期物理清理 | SecurityLevelService / RetentionCleanupService / RetentionCleanupJobHandler / SecurityLevelInitializer / SecurityLevel |
 
 前端为单应用双门户：用户端 `/`（LayoutView）与管理端 `/admin`（AdminLayoutView），按角色/权限路由守卫。
-调度模型：JobScheduler 每 30s 扫描到期 enabled 任务驱动 handler（approval-timeout、mail-retry），不再使用分散的 @Scheduled 业务注解。
+调度模型：JobScheduler 每 30s 扫描到期 enabled 任务驱动 handler（approval-timeout、mail-retry、retention-cleanup），不再使用分散的 @Scheduled 业务注解。
 | repository | 数据访问 | 5 个 JPA Repository |
 | entity | 持久化模型 | User / TransferTask / ChunkRecord / ApprovalRecord / AuditLog |
 | dto | 对外契约 | TaskDto / TaskDetailDto / Upload* / User* / AuditLogDto |
@@ -129,6 +130,28 @@ sequenceDiagram
   AP-->>FE: 已摆渡
 ```
 
+### 3.5 密级与留存到期清理
+
+```mermaid
+sequenceDiagram
+  participant FE as 前端
+  participant API as TaskService
+  participant LS as SecurityLevelService
+  participant JOB as retention-cleanup 任务
+  participant FS as released 存储
+  FE->>API: POST /tasks（securityLevelCode?）
+  API->>LS: resolveForCreate（缺省 app.security.default-level=B）
+  LS-->>API: 密级（留存天数/默认流程）
+  API->>API: expireAt=expireDays 优先，否则 now+retentionDays
+  API-->>FE: TaskDto（securityLevelCode/Name、expireAt）
+  JOB->>API: 扫描 TRANSFERRED/RECEIVED + expireAt<=now + purgedAt 为空
+  loop 每个到期任务（独立事务）
+    JOB->>FS: 删除 released/{taskId}（普通删除）
+    JOB->>API: releasedPath=null、purgedAt=now、事件 RETENTION_PURGED、审计“留存清理”
+  end
+  FE->>API: 下载已清理任务 → 403「文件已按留存策略清理」
+```
+
 ## 4. 存储布局
 
 ```
@@ -142,6 +165,7 @@ storage/
 - 文件名经 `safeFileName` 清洗，防路径穿越；DB 保存绝对路径。
 - 合片先写 `payload.bin.tmp`，校验大小后原子替换。
 - 取消任务删除隔离区；审批通过复制后删除隔离区。
+- 留存到期清理删除 `released/{taskId}/` 整个目录并清空 `release_path`；B1a 为普通删除（`unlink`），安全擦除待 B1b 加密存储后实现。
 - 秒传复用 released 文件时先复制到 `quarantine/{newTaskId}/payload.bin.tmp`（同目录临时文件 + 原子重命名，保证 NFS 可见完整文件），再走正常审批摆渡。
 
 ## 5. 数据与事务
@@ -175,6 +199,7 @@ storage/
 | app.upload.max-chunk-size | 32MB | 分片上限 |
 | app.security.blocked-extensions | exe,bat,jar… | 创建任务时禁止的扩展名 |
 | app.security.trusted-proxies | 127.0.0.1/32,192.168.113.103/32,192.168.113.104/32 | 可信反向代理 IP/CIDR，命中才采信 X-Forwarded-For；可经系统配置覆盖 |
+| app.security.default-level | B | 默认数据密级编码（创建任务/批次未指定时使用，必须存在且启用） |
 | app.transfer.default-expire-days | 7 | 默认有效期，0 为长期 |
 | app.transfer.default-max-downloads | 0 | 默认下载次数，0 为不限 |
 | app.notify.enabled | false | 邮件通知总开关 |
@@ -199,3 +224,4 @@ storage/
 - 下载令牌过期：Range 请求 403，前端用同一 start 重新取令牌（旧行为会重新计数，前端仅在同一会话内复用令牌）。
 - 秒传复制失败（源文件被清理、大小不一致）：删除隔离区临时文件并回退为正常上传，批次创建不失败。
 - 批量 ZIP 中断：响应已提交后无法回滚，已计入的下载次数不回退；前端整体缓冲，刷新需重新下载（ZIP 不支持续传）。
+- 留存清理：逐任务独立事务，单任务失败只记录日志并继续；文件删除与 `purgedAt` 同事务顺序执行，失败时下次扫描重试。清理后下载统一 403，令牌内容接口亦拒绝。

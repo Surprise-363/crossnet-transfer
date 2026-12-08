@@ -40,6 +40,9 @@ public record BatchCreateRequest(
         @jakarta.validation.constraints.Max(value = 999999, message = "下载次数过大")
         Integer maxDownloads,
 
+        @Size(max = 50, message = "密级编码过长")
+        String securityLevelCode,
+
         @NotEmpty(message = "请至少选择一个文件")
         @Size(max = 50, message = "单批次最多 50 个文件")
         List<@Valid BatchFileRequest> files) {

@@ -67,7 +67,14 @@ public class TransferTask {
     @Column(length = 120)
     private String detectedMimeType;
 
+    /** 数据密级 code 快照；历史任务可能为空（视为默认密级）。 */
+    @Column(length = 50)
+    private String securityLevelCode;
+
     private Instant expireAt;
+
+    /** 按留存策略物理清理的时间；非空表示释放区文件已删除，禁止再下载。 */
+    private Instant purgedAt;
 
     @Column(nullable = false)
     private int maxDownloads = 0;
@@ -260,6 +267,22 @@ public class TransferTask {
 
     public void setExpireAt(Instant expireAt) {
         this.expireAt = expireAt;
+    }
+
+    public String getSecurityLevelCode() {
+        return securityLevelCode;
+    }
+
+    public void setSecurityLevelCode(String securityLevelCode) {
+        this.securityLevelCode = securityLevelCode;
+    }
+
+    public Instant getPurgedAt() {
+        return purgedAt;
+    }
+
+    public void setPurgedAt(Instant purgedAt) {
+        this.purgedAt = purgedAt;
     }
 
     public int getMaxDownloads() {

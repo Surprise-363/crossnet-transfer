@@ -45,5 +45,8 @@ public record TaskCreateRequest(
         String srcZoneCode,
 
         @Size(max = 50, message = "目标区域编码过长")
-        String dstZoneCode) {
+        String dstZoneCode,
+
+        @Size(max = 50, message = "密级编码过长")
+        String securityLevelCode) {
 }

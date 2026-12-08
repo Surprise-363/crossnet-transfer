@@ -7,12 +7,20 @@ import { computeFileSha256, ChunkUploader } from '../utils/uploader'
 import { formatBytes, formatTime, UPLOAD_META } from '../utils/format'
 import { useWideScreen } from '../composables/useWideScreen'
 import { useZones } from '../composables/useZones'
+import { useSecurityLevels } from '../composables/useSecurityLevels'
 import TaskStatusTag from '../components/TaskStatusTag.vue'
 import TaskDetailDrawer from '../components/TaskDetailDrawer.vue'
 import DownloadDialog from '../components/DownloadDialog.vue'
 
 const isWide = useWideScreen()
 const { label: zoneLabel, load: loadZones } = useZones()
+const {
+  levels: securityLevels,
+  load: loadSecurityLevels,
+  label: levelLabel,
+  optionLabel: levelOptionLabel,
+  defaultCode: defaultLevelCode
+} = useSecurityLevels()
 
 const MAX_FILES = 50
 const loading = ref(false)
@@ -33,6 +41,7 @@ const createForm = reactive({
   title: '',
   channelKey: '',
   receiverId: null,
+  securityLevelCode: '',
   remark: '',
   expireDays: 7,
   maxDownloads: 0
@@ -147,6 +156,7 @@ async function openCreate() {
   createForm.title = ''
   createForm.channelKey = ''
   createForm.receiverId = null
+  createForm.securityLevelCode = ''
   createForm.remark = ''
   createForm.expireDays = 7
   createForm.maxDownloads = 0
@@ -160,6 +170,10 @@ async function openCreate() {
   if (channels.value.length === 1) {
     createForm.channelKey = `${channels.value[0].srcCode}->${channels.value[0].dstCode}`
   }
+  createForm.securityLevelCode = defaultLevelCode() || ''
+  loadSecurityLevels()
+    .then(() => { createForm.securityLevelCode = defaultLevelCode() || '' })
+    .catch(() => {})
 }
 
 function pickFiles() {
@@ -249,6 +263,8 @@ async function createBatch() {
       remark: createForm.remark?.trim() || null,
       expireDays: createForm.expireDays,
       maxDownloads: createForm.maxDownloads,
+      // 密级在批次级指定，子任务继承
+      ...(createForm.securityLevelCode ? { securityLevelCode: createForm.securityLevelCode } : {}),
       files
     })
     ElMessage.success(`批量任务已创建（${created.totalFiles} 个文件），开始上传`)
@@ -457,6 +473,7 @@ function statusOfUploadItem(item) {
 
 onMounted(() => {
   loadZones().catch(() => {})
+  loadSecurityLevels().catch(() => {})
   load()
 })
 </script>
@@ -520,6 +537,13 @@ onMounted(() => {
       </el-table-column>
       <el-table-column label="状态" width="100">
         <template #default="{ row }"><TaskStatusTag :status="row.status" /></template>
+      </el-table-column>
+      <el-table-column label="密级" width="110">
+        <template #default="{ row }">
+          <el-tag size="small" effect="plain">
+            {{ row.securityLevelCode || '默认' }} · {{ row.securityLevelName || levelLabel(row.securityLevelCode) }}
+          </el-tag>
+        </template>
       </el-table-column>
       <el-table-column label="创建时间" width="158">
         <template #default="{ row }"><span class="muted" style="font-size: 12px">{{ formatTime(row.createdAt) }}</span></template>
@@ -619,6 +643,17 @@ onMounted(() => {
           </el-select>
           <div class="muted" style="font-size: 12px; width: 100%">仅显示目标区域的用户</div>
         </el-form-item>
+        <el-form-item label="数据密级">
+          <el-select v-model="createForm.securityLevelCode" clearable placeholder="默认密级（B 内部）" style="width: 100%">
+            <el-option
+              v-for="item in securityLevels"
+              :key="item.code"
+              :label="`${item.code} · ${levelOptionLabel(item)}`"
+              :value="item.code"
+            />
+          </el-select>
+          <div class="muted" style="font-size: 12px; width: 100%">子任务继承批次密级与留存天数；留空使用系统默认密级</div>
+        </el-form-item>
         <el-form-item label="传输说明">
           <el-input v-model="createForm.remark" type="textarea" :rows="2" maxlength="500" show-word-limit />
         </el-form-item>
@@ -701,6 +736,11 @@ onMounted(() => {
                 {{ detail.senderName }} → {{ detail.receiverName }} · {{ detail.totalFiles }} 个文件 ·
                 {{ formatBytes(detail.totalSize) }}
               </div>
+              <div style="margin-top: 6px">
+                <el-tag size="small" effect="plain">
+                  密级 {{ detail.securityLevelCode || '默认' }} · {{ detail.securityLevelName || levelLabel(detail.securityLevelCode) }}
+                </el-tag>
+              </div>
             </div>
             <TaskStatusTag :status="detail.status" />
           </div>
@@ -730,6 +770,12 @@ onMounted(() => {
             </el-table-column>
             <el-table-column label="状态" width="100">
               <template #default="{ row }"><TaskStatusTag :status="row.status" /></template>
+            </el-table-column>
+            <el-table-column label="密级" width="100">
+              <template #default="{ row }">
+                <el-tag size="small" effect="plain">{{ row.securityLevelCode || '默认' }}</el-tag>
+                <el-tag v-if="row.purgedAt" type="danger" size="small" effect="plain" style="margin-left: 4px">已清理</el-tag>
+              </template>
             </el-table-column>
             <el-table-column label="操作" width="130">
               <template #default="{ row }">

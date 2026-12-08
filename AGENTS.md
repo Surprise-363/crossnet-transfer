@@ -67,20 +67,20 @@ MySQL 虚拟机启动（无界面）：
 backend/                 Spring Boot 后端
   src/main/java/com/crossnet/transfer/
     common/              ApiResponse、异常、全局处理
-    config/              SecurityConfig、DataSeeder
-    controller/          auth/tasks/upload/batches/users/audit
+    config/              SecurityConfig、DataSeeder、Rbac/Flow/Job/Mail/安全级初始化
+    controller/          auth/tasks/upload/batches/users/audit/security-levels
     dto/                 请求/响应 record
-    entity/              JPA 实体与枚举
+    entity/              JPA 实体与枚举（含 SecurityLevel）
     repository/          Spring Data JPA
     security/            JWT、CustomUserDetails、CurrentUser、IpUtil（CIDR）、ClientIpResolver（可信代理/XFF）
-    service/             Task/Upload/Batch/Storage/User/Audit/FileTypeGuard/DownloadPolicy/Stats/Notification/ApprovalTimeout/Mail/TaskEvent
+    service/             Task/Upload/Batch/Storage/User/Audit/FileTypeGuard/DownloadPolicy/Stats/Notification/ApprovalTimeout/Mail/TaskEvent/SecurityLevel/RetentionCleanup
   src/test/java/         后端单元测试 + MockMvc 集成测试（H2）
   src/test/resources/    application-test.yml（H2 MySQL 模式）
 frontend/                Vue 3 前端
   src/api/               axios 封装与 API 集合
   src/components/        UploadDialog、TaskDetailDrawer、TaskStatusTag、DownloadDialog
-  src/composables/       useWideScreen
-  src/views/             登录、工作台、传输、批量传输、审批工作台、接收箱、统计看板、用户、邮件、审计
+  src/composables/       useWideScreen、useZones、useSecurityLevels
+  src/views/             登录、工作台、传输、批量传输、审批工作台、接收箱、统计看板、用户、邮件、审计、密级管理
   src/utils/             格式化、Chunker（断点续传上传）、downloader（Range 下载/断点记录）
 scripts/                 e2e 验收、构建验证、数据清理 SQL
 sql/init.sql             建库脚本（表由 JPA 自动创建）
@@ -113,6 +113,8 @@ docs/                    spec / decisions / tasks
 20. 批量传输：`TransferBatch` 仅存批次元数据，批次状态一律由子任务聚合派生（不落库）；提交/审批/接收必须逐个子任务调用既有状态机（`TaskService.submit/approve/receive`），多级流程每次只推进一个节点；`GET /api/batches/{id}/download` 必须逐子任务执行 `DownloadPolicy` + 目标区域 IP 校验后才打包。
 21. 秒传仅限同一 sender/receiver/sender_zone/receiver_zone 且 `file_sha256` 相同、源任务 `status∈{TRANSFERRED,RECEIVED}` 且 released 文件存在；禁止跨用户/跨区域命中（防内容探测）；复制失败必须回退正常上传且不影响批次创建。
 22. 下载计数只在 `POST /tasks/{id}/download/start` 时 +1（旧 `GET /download` 保持兼容也 +1）；`GET /download/content` 的 Range 分段请求不得重复计数；下载令牌绑定 taskId+userId、10 分钟有效、不可当作登录令牌。
+23. 密级：`TransferTask`/`TransferBatch` 只保存 `securityLevelCode` 快照（密级改名/停用不影响历史任务，展示名回退 code）。创建未指定密级时取 `ConfigService app.security.default-level`（默认 B），必须存在且启用；批量子任务一律继承批次密级（不重新解析）。审批流选择顺序：请求 `flowCode` → 密级 `defaultFlowCode` → `app.approval.default-flow`；显式/密级指定必须存在且启用。
+24. 有效期与留存清理：请求 `expireDays` 优先（0=无到期），否则按密级 `retentionDays`（0=永久）；只有 `status∈{TRANSFERRED,RECEIVED}`、`expireAt<=now`、`purgedAt` 为空的到期任务可被 `retention-cleanup` 清理。清理须：删除 released 文件 → `releasedPath=null` → `purgedAt=now` → 写 `RETENTION_PURGED` 事件与“留存清理”审计；清理后下载（含 download/start 与令牌内容）返回 403 且 `permissions.canDownload=false`。B1a 为普通删除，`secureDelete` 仅记录标志，禁止宣称已安全擦除。
 
 ## 6. 编码规范
 
@@ -139,6 +141,11 @@ docs/                    spec / decisions / tasks
 - 流式响应（`StreamingResponseBody`：Range 下载、批量 ZIP）会以 ASYNC 派发再次经过过滤器链，`JwtAuthFilter.shouldNotFilterAsyncDispatch()` 必须为 false，否则异步线程没有 SecurityContext 导致 403。
 - 批量 ZIP 在服务端一次 `prepareZip` 事务内完成校验与计数，浏览器端整体缓冲（不支持 Range 与续传）；大文件批量下载受前端内存限制。
 - 前端断点续传下载只在同一页面会话内保留分块与哈希状态；刷新页面后 localStorage 仅用于提示，实际会从头下载。
+- 到期清理（B1a）是普通删除（`unlink`），`secure_delete` 只是标志；不得在 UI/文档声称已安全擦除（安全擦除随 B1b 加密存储实现）。
+- `expire_at` 语义已变更：未传 `expireDays` 时取密级留存天数，`app.transfer.default-expire-days` 仅保留兼容不再参与创建；测试 profile 默认密级 B 留存 90 天。
+- 默认密级（`app.security.default-level`，默认 B）不允许停用/删除；修改该配置前先确认存在启用的替代密级，否则创建任务会 400。
+- 留存清理必须走 `JobScheduler` 注册表（handler code=`retention-cleanup`），且按任务独立事务，单个失败只记日志不中断其它任务；清理后不要复用 released 路径。
+- 密级种子（`SecurityLevelInitializer`，@Order 15）必须先于 DataSeeder；新增内置密级需保持幂等（existsByCode 跳过），不要把 code 写死进业务逻辑（默认值统一读 ConfigService）。
 
 ## 8. 变更协议（AI 开发流程）
 

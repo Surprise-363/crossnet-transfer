@@ -16,6 +16,7 @@ import com.crossnet.transfer.dto.TaskEventDto;
 import com.crossnet.transfer.entity.ApprovalAction;
 import com.crossnet.transfer.entity.ApprovalRecord;
 import com.crossnet.transfer.entity.FlowNode;
+import com.crossnet.transfer.entity.SecurityLevel;
 import com.crossnet.transfer.entity.SysZone;
 import com.crossnet.transfer.entity.TaskFlowInstance;
 import com.crossnet.transfer.entity.TaskFlowNodeInstance;
@@ -82,15 +83,13 @@ public class TaskService {
     private final ZoneService zoneService;
     private final ClientIpResolver clientIpResolver;
     private final JwtService jwtService;
+    private final SecurityLevelService securityLevelService;
 
     @Value("${app.upload.default-chunk-size:5242880}")
     private int defaultChunkSize;
 
     @Value("${app.upload.max-chunk-size:33554432}")
     private int maxChunkSize;
-
-    @Value("${app.transfer.default-expire-days:7}")
-    private int defaultExpireDays;
 
     @Value("${app.transfer.default-max-downloads:0}")
     private int defaultMaxDownloads;
@@ -118,7 +117,8 @@ public class TaskService {
                        TaskFlowNodeInstanceRepository flowNodeInstanceRepository,
                        ZoneService zoneService,
                        ClientIpResolver clientIpResolver,
-                       JwtService jwtService) {
+                       JwtService jwtService,
+                       SecurityLevelService securityLevelService) {
         this.taskRepository = taskRepository;
         this.chunkRecordRepository = chunkRecordRepository;
         this.approvalRecordRepository = approvalRecordRepository;
@@ -138,6 +138,7 @@ public class TaskService {
         this.zoneService = zoneService;
         this.clientIpResolver = clientIpResolver;
         this.jwtService = jwtService;
+        this.securityLevelService = securityLevelService;
     }
 
     @Autowired
@@ -147,10 +148,6 @@ public class TaskService {
 
     private int defaultChunkSize() {
         return configService != null ? configService.getInt(ConfigService.UPLOAD_DEFAULT_CHUNK_SIZE) : defaultChunkSize;
-    }
-
-    private int defaultExpireDays() {
-        return configService != null ? configService.getInt(ConfigService.TRANSFER_DEFAULT_EXPIRE_DAYS) : defaultExpireDays;
     }
 
     private int defaultMaxDownloads() {
@@ -173,23 +170,26 @@ public class TaskService {
         User sender = userService.require(current.getId());
         User receiver = userService.require(request.receiverId());
         assertReceiverUsable(sender, receiver);
+        SecurityLevel level = securityLevelService.resolveForCreate(request.securityLevelCode());
         ChannelContext channel = resolveChannel(receiver, request.srcZoneCode(), request.dstZoneCode());
         TransferTask task = persistTask(sender, receiver, channel, request.title().trim(), request.remark(),
                 request.fileName(), request.fileSize(), request.fileSha256(), request.chunkSize(),
-                request.expireDays(), request.maxDownloads(), request.flowCode(), null);
+                request.expireDays(), request.maxDownloads(), request.flowCode(), level, null);
         return toDto(task, 0);
     }
 
     /**
-     * 批量子任务创建：复用单任务的通道、扩展名、分片校验；创建后尝试同安全域秒传（失败回退正常上传）。
+     * 批量子任务创建：复用单任务的通道、扩展名、分片校验；密级由批次继承（不重新解析）。
+     * 创建后尝试同安全域秒传（失败回退正常上传）。
      */
     @Transactional
     public TransferTask createSubTask(TransferBatch batch, User sender, User receiver, ChannelContext channel,
                                       String title, String remark,
                                       BatchCreateRequest.BatchFileRequest file,
-                                      Integer expireDays, Integer maxDownloads) {
+                                      Integer expireDays, Integer maxDownloads,
+                                      SecurityLevel level) {
         TransferTask task = persistTask(sender, receiver, channel, title, remark, file.fileName(),
-                file.fileSize(), file.fileSha256(), file.chunkSize(), expireDays, maxDownloads, null, batch);
+                file.fileSize(), file.fileSha256(), file.chunkSize(), expireDays, maxDownloads, null, level, batch);
         tryDedup(task, sender, receiver);
         return task;
     }
@@ -248,7 +248,7 @@ public class TaskService {
                                      String title, String remark, String rawFileName,
                                      long fileSize, String fileSha256, Integer requestedChunkSize,
                                      Integer expireDays, Integer maxDownloads, String flowCode,
-                                     TransferBatch batch) {
+                                     SecurityLevel level, TransferBatch batch) {
         String senderZoneCode = channel.src().getCode();
         String receiverZoneCode = channel.dst().getCode();
         try {
@@ -281,25 +281,51 @@ public class TaskService {
         task.setChunkSize(chunkSize);
         task.setTotalChunks((int) totalChunks);
         task.setUploadStatus(UploadStatus.NOT_STARTED);
-        int effectiveExpireDays = expireDays == null ? defaultExpireDays() : expireDays;
+        task.setSecurityLevelCode(level.getCode());
         int effectiveMaxDownloads = maxDownloads == null ? defaultMaxDownloads() : maxDownloads;
-        task.setExpireAt(effectiveExpireDays > 0
-                ? Instant.now().plus(effectiveExpireDays, ChronoUnit.DAYS) : null);
+        // 有效期：显式 expireDays 优先；否则按密级留存天数；留存为 0 表示无到期（不自动清理）。
+        Instant expireAt;
+        if (expireDays != null) {
+            expireAt = expireDays > 0 ? Instant.now().plus(expireDays, ChronoUnit.DAYS) : null;
+        } else {
+            expireAt = level.getRetentionDays() > 0
+                    ? Instant.now().plus(level.getRetentionDays(), ChronoUnit.DAYS) : null;
+        }
+        task.setExpireAt(expireAt);
         task.setMaxDownloads(effectiveMaxDownloads);
         task.setDownloadCount(0);
-        String normalizedFlow = flowCode == null || flowCode.isBlank() ? null : flowCode.trim();
-        if (normalizedFlow != null) {
-            flowService.assertSelectable(normalizedFlow);
-        }
-        task.setFlowCode(normalizedFlow);
+        task.setFlowCode(resolveFlowCode(flowCode, level));
         task.setBatch(batch);
         taskRepository.save(task);
         auditService.record("创建传输", "TASK", task.getId(), task.getTaskNo() + " " + task.getFileName()
-                + "（通道 " + senderZoneCode + "→" + receiverZoneCode + "）");
+                + "（通道 " + senderZoneCode + "→" + receiverZoneCode + "，密级 " + level.getCode() + "）");
         taskEventService.recordCurrent(task, "CREATED",
                 task.getFileName() + "（" + task.getFileSize() + " 字节，通道 "
                         + channel.src().getName() + "→" + channel.dst().getName() + "）");
         return task;
+    }
+
+    /**
+     * 审批流选择顺序：创建请求显式 flowCode → 密级 defaultFlowCode → 系统默认流程
+     * （ConfigService `app.approval.default-flow`）。显式或密级指定时必须存在且启用；
+     * 系统默认值仅作兜底（FlowService 解析时仍会回退内置 DEFAULT）。
+     */
+    private String resolveFlowCode(String requestedFlowCode, SecurityLevel level) {
+        String requested = requestedFlowCode == null || requestedFlowCode.isBlank()
+                ? null : requestedFlowCode.trim();
+        if (requested != null) {
+            flowService.assertSelectable(requested);
+            return requested;
+        }
+        String levelFlow = level.getDefaultFlowCode() == null || level.getDefaultFlowCode().isBlank()
+                ? null : level.getDefaultFlowCode().trim();
+        if (levelFlow != null) {
+            flowService.assertSelectable(levelFlow);
+            return levelFlow;
+        }
+        String configured = configService == null
+                ? null : configService.get(ConfigService.APPROVAL_DEFAULT_FLOW);
+        return configured == null || configured.isBlank() ? null : configured.trim();
     }
 
     /**
@@ -390,6 +416,7 @@ public class TaskService {
         if (task.getStatus() != TaskStatus.TRANSFERRED && task.getStatus() != TaskStatus.RECEIVED) {
             throw ApiException.badRequest("子任务「" + task.getFileName() + "」尚未完成摆渡，无法打包下载");
         }
+        assertNotPurged(task);
         if (!ipInReceiverZone(task)) {
             throw ApiException.forbidden("当前 IP 不属于目标区域");
         }
@@ -769,6 +796,7 @@ public class TaskService {
         if (task.getStatus() != TaskStatus.TRANSFERRED && task.getStatus() != TaskStatus.RECEIVED) {
             throw ApiException.badRequest("文件尚未完成摆渡，无法下载");
         }
+        assertNotPurged(task);
         if (task.getReleasedPath() == null) {
             throw new ApiException(HttpStatus.INTERNAL_SERVER_ERROR, "文件记录异常，请联系管理员");
         }
@@ -790,6 +818,7 @@ public class TaskService {
         if (task.getStatus() != TaskStatus.TRANSFERRED && task.getStatus() != TaskStatus.RECEIVED) {
             throw ApiException.badRequest("文件尚未完成摆渡，无法下载");
         }
+        assertNotPurged(task);
         if (!ipInReceiverZone(task)) {
             throw ApiException.forbidden("当前 IP 不属于目标区域");
         }
@@ -881,9 +910,17 @@ public class TaskService {
         boolean canReceive = isReceiver && status == TaskStatus.TRANSFERRED;
         boolean canDownload = (isReceiver || current.isAdmin())
                 && (status == TaskStatus.TRANSFERRED || status == TaskStatus.RECEIVED)
+                && task.getPurgedAt() == null
                 && downloadPolicy.isDownloadable(task, Instant.now())
                 && ipInReceiverZone(task);
         return new PermissionsDto(canUpload, canSubmit, canCancel, canReview, canReview, canReceive, canDownload);
+    }
+
+    /** 已按留存策略清理的任务禁止下载（与 permissions.canDownload=false 一致）。 */
+    private void assertNotPurged(TransferTask task) {
+        if (task.getPurgedAt() != null) {
+            throw ApiException.forbidden("文件已按留存策略清理");
+        }
     }
 
     /**
@@ -964,7 +1001,10 @@ public class TaskService {
                 currentNodeName,
                 task.getBatch() == null ? null : task.getBatch().getId(),
                 task.getDedupSourceTaskId(),
-                task.getDedupSourceTaskId() != null);
+                task.getDedupSourceTaskId() != null,
+                task.getSecurityLevelCode(),
+                securityLevelService.levelName(task.getSecurityLevelCode()),
+                task.getPurgedAt());
     }
 
     /** 任务存的是区域 code 快照，展示名按当前区域配置解析；区域已删除时回退为 code。 */

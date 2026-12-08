@@ -32,6 +32,7 @@
 | T-101 | AI 原生开发流程改造（本任务） | done | AGENTS/spec/ADR/tasks/verify 脚本就绪 |
 | T-021 | IP 驱动区域 + 传输通道 | done | SysZone ipRanges/excludeRanges、IpUtil/ClientIpResolver（可信代理 XFF）、/api/channels、创建源区域取自 IP、下载 IP 属目标区域校验；IpUtilTest + ChannelIpIntegrationTest + 既有集成/E2E 更新（per-user XFF、srcZoneCode/dstZoneCode） |
 | T-022 | A 期传输体验包：断点续传下载 + 批量父子任务 + ZIP 打包 + 同安全域秒传 | done | `POST /tasks/{id}/download/start` + Range `download/content`（206、令牌、计数只在 start）；`/api/batches` 父子任务全流程与 ZIP（中文名去重）；秒传 dedup。验证：`DownloadResumeIntegrationTest`、`BatchFlowIntegrationTest`、`downloader.test.js`、`BatchesView.test.js`；`mvn test` 70、`npm test` 32、`node scripts/e2e-test.mjs` 67 全绿 |
+| T-023 | B1a 密级体系 + 留存策略 + 到期物理清理 | done | 密级表与 A/B/C/D 种子、创建时密级/审批流/有效期解析、`retention-cleanup` 任务（普通删除）、清理后下载 403、管理端密级页与用户端密级下拉/标签。验证：`SecurityLevelRetentionIntegrationTest`、`useSecurityLevels.test.js`、`AdminSecurityLevelsView.test.js`；`mvn test` 74、`npm test` 37、`node scripts/e2e-test.mjs` 80 全绿 |
 
 ## 后续候选（todo）
 
@@ -42,6 +43,7 @@
 | T-104 | 会签(ALL)与条件路由 | todo | P2 | 多级顺序审批已完成(T-020)；剩真正会签(需节点多人明细)与按密级/大小条件路由 |
 | T-105 | 秒传与内容指纹去重 | done | P2 | 同发送人/接收人/通道 + 相同 SHA-256 且已摆渡时跳过上传（T-022）；跨用户/跨区域不启用 |
 | T-106 | 病毒扫描/敏感内容检测钩子 | todo | P2 | 审批前可插拔扫描；失败阻断并通过审计告警 |
+| T-113 | B1b 文件加密存储 + 安全擦除 | todo | P1 | AES 加密落盘、密钥管理；到期清理按密级 `secure_delete` 执行覆写/密钥销毁并验证不可恢复 |
 | T-107 | 对象存储适配（S3/MinIO） | todo | P2 | StorageService 抽象出 SPI；本地实现保持默认 |
 | T-108 | 可观测性（指标/健康检查） | todo | P2 | `/actuator/health`、上传速率/失败率指标 |
 | T-109 | 自动生成 OpenAPI 契约 | todo | P2 | `/v3/api-docs` 可用且与 controller 同步 |
@@ -51,6 +53,6 @@
 
 ## 当前状态摘要
 
-- 产品功能：v1.0 基线可用并已端到端验证；A 期“传输体验包”（断点续传下载、批量父子任务、ZIP 打包、同安全域秒传）已交付。
+- 产品功能：v1.0 基线可用并已端到端验证；A 期“传输体验包”（断点续传下载、批量父子任务、ZIP 打包、同安全域秒传）与 B1a（密级体系、留存策略、到期清理）已交付。
 - 工程形态：AI 可维护；规格、决策、任务、可执行验收齐备。
-- 已知限制：单服务模拟；大文件下载与批量 ZIP 受浏览器内存限制且 ZIP 不支持续传；秒传仅同安全域复制副本；无病毒扫描/DLP（见 docs/spec/product.md 范围外）。
+- 已知限制：单服务模拟；大文件下载与批量 ZIP 受浏览器内存限制且 ZIP 不支持续传；秒传仅同安全域复制副本；无病毒扫描/DLP/预览；到期清理为普通删除，安全擦除待 B1b 加密存储。

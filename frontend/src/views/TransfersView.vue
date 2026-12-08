@@ -7,6 +7,7 @@ import { formatBytes, formatTime } from '../utils/format'
 import { computeFileSha256 } from '../utils/uploader'
 import { useWideScreen } from '../composables/useWideScreen'
 import { useZones } from '../composables/useZones'
+import { useSecurityLevels } from '../composables/useSecurityLevels'
 import TaskStatusTag from '../components/TaskStatusTag.vue'
 import TaskDetailDrawer from '../components/TaskDetailDrawer.vue'
 import UploadDialog from '../components/UploadDialog.vue'
@@ -14,6 +15,13 @@ import UploadDialog from '../components/UploadDialog.vue'
 const route = useRoute()
 const isWide = useWideScreen()
 const { label: zoneLabel, load: loadZones } = useZones()
+const {
+  levels: securityLevels,
+  load: loadSecurityLevels,
+  label: levelLabel,
+  optionLabel: levelOptionLabel,
+  defaultCode: defaultLevelCode
+} = useSecurityLevels()
 
 const loading = ref(false)
 const rows = ref([])
@@ -29,7 +37,7 @@ const currentZones = ref([])
 const channelsLoading = ref(false)
 const createVisible = ref(false)
 const createFormRef = ref(null)
-const createForm = reactive({ title: '', channelKey: '', receiverId: null, flowCode: '', remark: '', expireDays: 7, maxDownloads: 0 })
+const createForm = reactive({ title: '', channelKey: '', receiverId: null, flowCode: '', securityLevelCode: '', remark: '', expireDays: 7, maxDownloads: 0 })
 const pickedFile = ref(null)
 const fileInput = ref(null)
 const autoTitle = ref('')
@@ -119,6 +127,7 @@ async function openCreate() {
   createForm.channelKey = ''
   createForm.receiverId = null
   createForm.flowCode = ''
+  createForm.securityLevelCode = ''
   createForm.remark = ''
   createForm.expireDays = 7
   createForm.maxDownloads = 0
@@ -133,6 +142,11 @@ async function openCreate() {
   if (channels.value.length === 1) {
     createForm.channelKey = `${channels.value[0].srcCode}->${channels.value[0].dstCode}`
   }
+  // 密级下拉：默认 B（内部），加载失败时留空由后端使用系统默认密级
+  createForm.securityLevelCode = defaultLevelCode() || ''
+  loadSecurityLevels()
+    .then(() => { createForm.securityLevelCode = defaultLevelCode() || '' })
+    .catch(() => {})
   if (!flowOptions.value.length) {
     flowApi.options()
       .then((data) => { flowOptions.value = Array.isArray(data) ? data : [] })
@@ -192,6 +206,8 @@ async function createTask() {
       chunkSize: 5 * 1024 * 1024,
       expireDays: createForm.expireDays,
       maxDownloads: createForm.maxDownloads,
+      // 密级为空时不传，由后端使用系统默认密级（默认 B）
+      ...(createForm.securityLevelCode ? { securityLevelCode: createForm.securityLevelCode } : {}),
       // 留空不传 flowCode，由后端使用默认审批流程
       ...(createForm.flowCode ? { flowCode: createForm.flowCode } : {})
     })
@@ -335,6 +351,14 @@ onMounted(async () => {
       <el-table-column label="任务状态" width="96">
         <template #default="{ row }"><TaskStatusTag :status="row.status" /></template>
       </el-table-column>
+      <el-table-column label="密级" width="110">
+        <template #default="{ row }">
+          <el-tag size="small" effect="plain">
+            {{ row.securityLevelCode || '默认' }} · {{ row.securityLevelName || levelLabel(row.securityLevelCode) }}
+          </el-tag>
+          <el-tag v-if="row.purgedAt" type="danger" size="small" effect="plain" style="margin-left: 4px">已清理</el-tag>
+        </template>
+      </el-table-column>
       <el-table-column label="上传进度" width="150">
         <template #default="{ row }">
           <el-tag v-if="row.uploadStatus === 'COMPLETED'" type="success" size="small" effect="light">已上传校验</el-tag>
@@ -423,11 +447,24 @@ onMounted(async () => {
           </el-select>
           <div class="muted" style="font-size: 12px; width: 100%">仅显示目标区域的用户</div>
         </el-form-item>
+        <el-form-item label="数据密级">
+          <el-select v-model="createForm.securityLevelCode" clearable placeholder="默认密级（B 内部）" style="width: 100%">
+            <el-option
+              v-for="item in securityLevels"
+              :key="item.code"
+              :label="`${item.code} · ${levelOptionLabel(item)}`"
+              :value="item.code"
+            />
+          </el-select>
+          <div class="muted" style="font-size: 12px; width: 100%">
+            密级决定默认有效期（留存天数）与默认审批流；留空使用系统默认密级
+          </div>
+        </el-form-item>
         <el-form-item label="审批流">
-          <el-select v-model="createForm.flowCode" clearable placeholder="默认审批流程" style="width: 100%">
+          <el-select v-model="createForm.flowCode" clearable placeholder="按密级/系统默认流程" style="width: 100%">
             <el-option v-for="item in flowOptions" :key="item.code" :label="item.name" :value="item.code" />
           </el-select>
-          <div class="muted" style="font-size: 12px; width: 100%">留空使用系统默认审批流程</div>
+          <div class="muted" style="font-size: 12px; width: 100%">留空时优先使用密级默认流程，否则使用系统默认审批流程</div>
         </el-form-item>
         <el-form-item label="传输说明">
           <el-input

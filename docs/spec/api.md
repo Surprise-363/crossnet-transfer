@@ -27,7 +27,7 @@ Base URL：`/api`。除登录外均需 `Authorization: Bearer <JWT>`。
 
 | 方法 | 路径 | 角色 | 说明 |
 |---|---|---|---|
-| POST | /tasks | 已登录 | 创建草稿：`{title,receiverId,remark,fileName,fileSize,fileSha256,chunkSize?,expireDays?,maxDownloads?,flowCode?,srcZoneCode?,dstZoneCode?}`；`expireDays=0` 长期有效，`maxDownloads=0` 不限次数。源区域由当前登录 IP 解析：`srcZoneCode` 若传必须属于 IP 解析结果，未传且 IP 恰好命中单区域则自动采用，IP 不在任何区域→400，命中多区域且未传→400「请选择传输通道」；`dstZoneCode` 未传时取接收人账号区域，须启用且 != 源，接收人账号区域必须等于目标区域 |
+| POST | /tasks | 已登录 | 创建草稿：`{title,receiverId,remark,fileName,fileSize,fileSha256,chunkSize?,expireDays?,maxDownloads?,flowCode?,srcZoneCode?,dstZoneCode?,securityLevelCode?}`；`expireDays=0` 长期有效，`maxDownloads=0` 不限次数。`securityLevelCode` 未传取系统默认密级（`app.security.default-level`，默认 B），必须存在且启用。审批流选择：显式 `flowCode` 优先，其次密级 `defaultFlowCode`，否则系统默认流程。源区域由当前登录 IP 解析：`srcZoneCode` 若传必须属于 IP 解析结果，未传且 IP 恰好命中单区域则自动采用，IP 不在任何区域→400，命中多区域且未传→400「请选择传输通道」；`dstZoneCode` 未传时取接收人账号区域，须启用且 != 源，接收人账号区域必须等于目标区域 |
 | GET | /tasks?scope=&keyword=&page=&size= | 已登录 | scope：`mine` / `pending`（审批员）/ `handled`（本人已审批）/ `inbox` / `all`（管理员） |
 | GET | /tasks/stats | 已登录 | `{sentTotal,inboxTotal,pendingApproval}` |
 | GET | /tasks/{id} | 相关人/审批员/管理员 | `{task,approvals,events,permissions}`；events 为状态时间轴 |
@@ -38,13 +38,13 @@ Base URL：`/api`。除登录外均需 `Authorization: Bearer <JWT>`。
 | POST | /tasks/{id}/approve | 审批员/管理员 | `{comment?}`；自动摆渡 |
 | POST | /tasks/{id}/reject | 审批员/管理员 | `{comment}` 必填 |
 | POST | /tasks/{id}/receive | 接收人 | TRANSFERRED → RECEIVED |
-| GET | /tasks/{id}/download | 接收人/管理员 | 二进制流（兼容旧调用）；下载者当前 IP 解析区域须包含任务目标区域，否则 403「当前 IP 不属于目标区域」；过期或次数用尽返回 403；每次成功请求计数 +1 |
+| GET | /tasks/{id}/download | 接收人/管理员 | 二进制流（兼容旧调用）；下载者当前 IP 解析区域须包含任务目标区域，否则 403「当前 IP 不属于目标区域」；过期或次数用尽返回 403；已按留存策略清理（`purgedAt` 非空）返回 403「文件已按留存策略清理」；每次成功请求计数 +1 |
 | POST | /tasks/{id}/download/start | 接收人/管理员 | 断点续传起始：与旧下载同样的鉴权/目标区域/有效期/次数校验，**计数在此 +1**，返回 `{downloadToken,fileName,fileSize,fileSha256}`；令牌 JWT 绑定 taskId+userId，10 分钟有效 |
 | GET | /tasks/{id}/download/content?token= | 接收人/管理员 | 令牌下载内容：校验令牌 taskId/userId 与当前用户一致，支持单段 `Range`；有 Range 返回 206 + `Content-Range/Content-Length/Accept-Ranges: bytes`，无 Range 返回 200 整文件；**不重复计数**；令牌无效/过期/与任务或用户不匹配返回 403 |
 
 `permissions` 字段：`canUpload / canSubmit / canCancel / canApprove / canReject / canReceive / canDownload`，前端不得自行推断（`canDownload` 已包含有效期、次数与下载者 IP 属目标区域判断）。
 
-任务字段包含 `detectedMimeType`（合片后真实类型）、`expireAt`、`maxDownloads`、`downloadCount`、`assignedApproverId/Name`、`approvalDueAt`、`batchId`（所属批次，可空）、`dedupSourceTaskId` / `dedup`（秒传来源与标记）。
+任务字段包含 `detectedMimeType`（合片后真实类型）、`expireAt`、`maxDownloads`、`downloadCount`、`assignedApproverId/Name`、`approvalDueAt`、`batchId`（所属批次，可空）、`dedupSourceTaskId` / `dedup`（秒传来源与标记）、`securityLevelCode/securityLevelName`（密级快照与展示名）、`purgedAt`（留存清理时间，非空表示文件已删除）。
 
 ### 3.1 断点续传下载细节
 
@@ -73,7 +73,7 @@ Base URL：`/api`。除登录外均需 `Authorization: Bearer <JWT>`。
 
 | 方法 | 路径 | 角色 | 说明 |
 |---|---|---|---|
-| POST | /batches | 已登录 | `{title,remark,receiverId,srcZoneCode,dstZoneCode,expireDays?,maxDownloads?,files:[{fileName,fileSize,fileSha256,chunkSize}]}`；1..50 个文件；复用单任务通道/IP/扩展名校验；每个文件生成一个子任务（`batchId` 关联），返回 `BatchDto`（含 children 与 permissions） |
+| POST | /batches | 已登录 | `{title,remark,receiverId,srcZoneCode,dstZoneCode,expireDays?,maxDownloads?,securityLevelCode?,files:[{fileName,fileSize,fileSha256,chunkSize}]}`；1..50 个文件；复用单任务通道/IP/扩展名校验；密级在批次级解析一次并由子任务继承（含留存天数与默认审批流）；每个文件生成一个子任务（`batchId` 关联），返回 `BatchDto`（含 children 与 permissions） |
 | GET | /batches?scope=&keyword=&page=&size= | 已登录 | `scope=mine`（发送人）/ `inbox`（接收人）；分页返回批次 + 子任务简要信息与派生状态 |
 | GET | /batches/{id} | 发送人/接收人/审批员/管理员 | 批次详情（含 children 与权限） |
 | POST | /batches/{id}/submit | 发送人 | 要求所有子任务 `uploadStatus=COMPLETED` 且状态为 DRAFT/REJECTED；逐个调用单任务提交，任一失败整体回滚 |
@@ -82,12 +82,25 @@ Base URL：`/api`。除登录外均需 `Authorization: Bearer <JWT>`。
 | POST | /batches/{id}/receive | 接收人 | 对所有 TRANSFERRED 子任务确认接收 |
 | GET | /batches/{id}/download | 接收人 | 所有子任务必须 TRANSFERRED/RECEIVED；逐子任务执行目标区域 IP/有效期/次数校验并计数；ZIP 流式返回（UTF-8 中文名、同名追加 `(1)`）；审计仅记录一次“批量下载” |
 
-`BatchDto`：`id/batchNo/title/remark/sender*/receiver*/status/totalFiles/totalSize/completedUploads/createdAt/children/permissions`。
+`BatchDto`：`id/batchNo/title/remark/sender*/receiver*/status/totalFiles/totalSize/completedUploads/createdAt/children/permissions/securityLevelCode/securityLevelName`。
 `status` 为聚合派生值（不落库）：全员 RECEIVED→RECEIVED；全员 TRANSFERRED/RECEIVED→TRANSFERRED；存在 PENDING_APPROVAL→PENDING_APPROVAL；存在 REJECTED→REJECTED；存在 CANCELLED→CANCELLED；其余 DRAFT。
 `BatchPermissionsDto`：`canUpload/canSubmit/canCancel/canApprove/canReceive/canDownload`（批次级，前端不得自行推断）。
 子任务上传复用 `POST /tasks/{id}/upload/*`，前端顺序上传。
 
 秒传：批量创建子任务时若命中同 sender/receiver/源区域/目标区域 + 相同 SHA-256 且已摆渡（released 文件存在）的任务，子任务直接 `uploadStatus=COMPLETED`、`dedup=true`、`dedupSourceTaskId=<源任务>`，审计“秒传”；仅此场景启用，失败回退正常上传。
+
+### 4.2 密级与留存
+
+| 方法 | 路径 | 角色 | 说明 |
+|---|---|---|---|
+| GET | /security-levels | 已登录 | 启用密级 `[{code,name,sortOrder,retentionDays}]`（按 sortOrder 升序） |
+| GET | /admin/security-levels | 管理员 | 全部密级（含 builtin/enabled/secureDelete/defaultFlowCode） |
+| POST | /admin/security-levels | 管理员 | `{code,name,sortOrder?,description?,retentionDays?,secureDelete?,defaultFlowCode?,enabled?}`；code 唯一，defaultFlowCode 须存在且启用 |
+| PUT | /admin/security-levels/{id} | 管理员 | 更新（code 不可变）；默认密级不允许停用 |
+| DELETE | /admin/security-levels/{id} | 管理员 | 内置密级 400；被任务/批次引用 409；默认密级不允许删除 |
+
+有效期规则：请求显式 `expireDays` 优先（0=无到期）；否则按密级 `retentionDays`（0=永久，无到期）。到期后由定时任务 `retention-cleanup` 清理（见 `/admin/jobs` 任务列表，code=`retention-cleanup`，默认 24 小时间隔）。
+`SecurityLevelDto`：`id/code/name/sortOrder/description/retentionDays/secureDelete/defaultFlowCode/enabled/builtin`。
 
 ## 5. 用户与审计
 
@@ -118,6 +131,7 @@ MailRecordDto 含 `retryCount`。
 | GET | /admin/permissions | 权限点目录 |
 | GET/POST/PUT/DELETE | /admin/roles[/{id}] | 角色 CRUD + permissionCodes |
 | GET/POST/PUT/DELETE | /admin/zones[/{id}] | 区域 CRUD（含 `ipRanges`/`excludeRanges`，CIDR 逗号或换行分隔） |
+| GET/POST/PUT/DELETE | /admin/security-levels[/{id}] | 密级 CRUD（见 4.2；内置或被任务/批次引用不可删除） |
 | GET/POST/PUT/DELETE | /admin/flows[/{id}] | 审批流 CRUD + nodes |
 | GET/PUT/POST | /admin/jobs[/{id}][/run] | 任务列表/启停周期/立即执行 |
 | GET | /admin/jobs/{code}/logs | 执行日志分页 |
@@ -138,3 +152,4 @@ FlowNode：`nodeOrder/name/approverType(PERMISSION|USER)/approverValue/signType(
 - 上传使用 `src/utils/uploader.js` 的 `ChunkUploader`（3 并发、断点续传、进度回调）；批量页对每个子任务顺序复用该上传器。
 - 单文件下载使用 `src/utils/downloader.js` 的 `ResumableDownloader`（start 令牌 + 8MB Range 分块 + 进度/续传 + SHA-256 校验），页面组件为 `DownloadDialog`；`src/api/http.js` 的 `downloadFile` 仍保留（旧整文件接口）。
 - 批量 ZIP 下载使用 `src/api/http.js` 的 `downloadBatchZip`（整体缓冲，不支持续传）。
+- 密级选项使用 `src/composables/useSecurityLevels.js`（会话内缓存 `/security-levels`，管理端变更后 refresh）；新建任务/批量下拉默认 B，任务/批次列表与详情展示密级标签；管理端页面 `/admin/levels`（`AdminSecurityLevelsView`）为密级 CRUD。

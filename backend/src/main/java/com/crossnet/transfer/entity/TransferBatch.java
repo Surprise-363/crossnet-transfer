@@ -48,6 +48,10 @@ public class TransferBatch {
     @Column(nullable = false, length = 50)
     private String receiverZone;
 
+    /** 批次密级 code 快照；子任务创建时继承。 */
+    @Column(length = 50)
+    private String securityLevelCode;
+
     @Column(nullable = false)
     private Instant createdAt;
 
@@ -120,6 +124,14 @@ public class TransferBatch {
 
     public void setReceiverZone(String receiverZone) {
         this.receiverZone = receiverZone;
+    }
+
+    public String getSecurityLevelCode() {
+        return securityLevelCode;
+    }
+
+    public void setSecurityLevelCode(String securityLevelCode) {
+        this.securityLevelCode = securityLevelCode;
     }
 
     public Instant getCreatedAt() {

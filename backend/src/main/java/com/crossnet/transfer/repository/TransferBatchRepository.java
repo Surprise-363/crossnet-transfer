@@ -28,4 +28,6 @@ public interface TransferBatchRepository extends JpaRepository<TransferBatch, Lo
     Page<TransferBatch> searchInbox(@Param("userId") Long userId,
                                     @Param("kw") String keyword,
                                     Pageable pageable);
+
+    boolean existsBySecurityLevelCode(String securityLevelCode);
 }

@@ -27,5 +27,7 @@ public record BatchDto(
         int completedUploads,
         Instant createdAt,
         List<TaskDto> children,
-        BatchPermissionsDto permissions) {
+        BatchPermissionsDto permissions,
+        String securityLevelCode,
+        String securityLevelName) {
 }

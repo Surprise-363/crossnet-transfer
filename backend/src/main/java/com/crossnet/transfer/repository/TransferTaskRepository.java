@@ -73,6 +73,22 @@ public interface TransferTaskRepository extends JpaRepository<TransferTask, Long
 
     boolean existsByFlowCode(String flowCode);
 
+    boolean existsBySecurityLevelCode(String securityLevelCode);
+
+    /**
+     * 留存清理候选：已摆渡/已接收、有效期已过且尚未按策略清理。
+     */
+    @Query("""
+            select t from TransferTask t
+            where t.status in :statuses
+              and t.expireAt is not null
+              and t.expireAt <= :now
+              and t.purgedAt is null
+            order by t.id asc
+            """)
+    List<TransferTask> findRetentionCandidates(@Param("statuses") Collection<TaskStatus> statuses,
+                                               @Param("now") Instant now);
+
     long countByReceiverIdAndStatusIn(Long receiverId, Collection<TaskStatus> statuses);
 
     long countByStatus(TaskStatus status);

@@ -7,6 +7,7 @@ import com.crossnet.transfer.dto.BatchDto;
 import com.crossnet.transfer.dto.BatchPermissionsDto;
 import com.crossnet.transfer.dto.DownloadFileDto;
 import com.crossnet.transfer.dto.TaskDto;
+import com.crossnet.transfer.entity.SecurityLevel;
 import com.crossnet.transfer.entity.SysZone;
 import com.crossnet.transfer.entity.TaskStatus;
 import com.crossnet.transfer.entity.TransferBatch;
@@ -50,6 +51,7 @@ public class BatchService {
     private final TaskService taskService;
     private final UserService userService;
     private final AuditService auditService;
+    private final SecurityLevelService securityLevelService;
 
     public BatchService(TransferBatchRepository batchRepository,
                         TransferTaskRepository taskRepository,
@@ -57,7 +59,8 @@ public class BatchService {
                         SysZoneRepository zoneRepository,
                         TaskService taskService,
                         UserService userService,
-                        AuditService auditService) {
+                        AuditService auditService,
+                        SecurityLevelService securityLevelService) {
         this.batchRepository = batchRepository;
         this.taskRepository = taskRepository;
         this.chunkRecordRepository = chunkRecordRepository;
@@ -65,6 +68,7 @@ public class BatchService {
         this.taskService = taskService;
         this.userService = userService;
         this.auditService = auditService;
+        this.securityLevelService = securityLevelService;
     }
 
     /** ZIP 打包计划：条目为 (物理路径, ZIP 内文件名)，控制器负责流式输出。 */
@@ -95,6 +99,8 @@ public class BatchService {
         // 复用单任务的通道与 IP 判定（源区域取当前 IP，目标区域须等于接收人账号区域）
         TaskService.ChannelContext channel = taskService.resolveChannel(receiver,
                 request.srcZoneCode(), request.dstZoneCode());
+        // 密级在批次级解析一次，子任务继承（含留存天数与审批流默认值）
+        SecurityLevel level = securityLevelService.resolveForCreate(request.securityLevelCode());
 
         TransferBatch batch = new TransferBatch();
         batch.setBatchNo(generateBatchNo());
@@ -104,18 +110,20 @@ public class BatchService {
         batch.setReceiver(receiver);
         batch.setSenderZone(channel.src().getCode());
         batch.setReceiverZone(channel.dst().getCode());
+        batch.setSecurityLevelCode(level.getCode());
         batchRepository.save(batch);
 
         int dedupCount = 0;
         for (BatchCreateRequest.BatchFileRequest file : files) {
             TransferTask task = taskService.createSubTask(batch, sender, receiver, channel,
-                    batch.getTitle(), request.remark(), file, request.expireDays(), request.maxDownloads());
+                    batch.getTitle(), request.remark(), file, request.expireDays(), request.maxDownloads(), level);
             if (task.getDedupSourceTaskId() != null) {
                 dedupCount++;
             }
         }
         auditService.record("创建批量传输", "BATCH", batch.getId(), batch.getBatchNo() + " 共 " + files.size()
                 + " 个文件（通道 " + batch.getSenderZone() + "→" + batch.getReceiverZone()
+                + "，密级 " + level.getCode()
                 + (dedupCount > 0 ? "，其中 " + dedupCount + " 个秒传" : "") + "）");
         return toDto(batch, loadChildren(batch.getId()), current);
     }
@@ -314,7 +322,8 @@ public class BatchService {
         boolean anyTransferred = children.stream().anyMatch(child -> child.getStatus() == TaskStatus.TRANSFERRED);
         boolean allDownloadable = !children.isEmpty() && children.stream().allMatch(child ->
                 child.getStatus() == TaskStatus.TRANSFERRED || child.getStatus() == TaskStatus.RECEIVED);
-        boolean canDownload = isReceiver && allDownloadable
+        boolean anyPurged = children.stream().anyMatch(child -> child.getPurgedAt() != null);
+        boolean canDownload = isReceiver && allDownloadable && !anyPurged
                 && taskService.isIpInReceiverZone(children.get(0));
         BatchPermissionsDto permissions = new BatchPermissionsDto(
                 isSender && hasEditable,
@@ -342,7 +351,9 @@ public class BatchService {
                 completedUploads,
                 batch.getCreatedAt(),
                 childDtos,
-                permissions);
+                permissions,
+                batch.getSecurityLevelCode(),
+                securityLevelService.levelName(batch.getSecurityLevelCode()));
     }
 
     private int uploadedChunks(TransferTask child) {

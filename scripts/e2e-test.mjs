@@ -144,6 +144,14 @@ try {
   check('alice 属于内网', alice.user.zoneCode === 'INNER')
   check('bob 属于外网', bob.user.zoneCode === 'OUTER')
 
+  // 密级种子：A 公开 30 / B 内部 90 / C 秘密 180 / D 机密 365
+  const levels = await api('/security-levels', { token: alice.token })
+  check('密级列表包含内置 A-D 与留存天数', levels.length >= 4
+    && levels.some((l) => l.code === 'A' && l.retentionDays === 30)
+    && levels.some((l) => l.code === 'B' && l.retentionDays === 90)
+    && levels.some((l) => l.code === 'D' && l.retentionDays === 365),
+  JSON.stringify(levels))
+
   const options = await api('/users/options', { token: alice.token })
   const bobOption = options.find((u) => u.username === 'bob')
   check('接收人列表包含 bob', Boolean(bobOption))
@@ -188,6 +196,9 @@ try {
     }
   })
   check('创建传输任务成功', task.id > 0 && task.status === 'DRAFT')
+  check('未传密级时使用默认密级 B（内部）',
+    task.securityLevelCode === 'B' && task.securityLevelName === '内部',
+    JSON.stringify({ code: task.securityLevelCode, name: task.securityLevelName }))
   check('任务源区域来自 IP 解析（INNER）', task.senderZone === 'INNER' && task.receiverZone === 'OUTER')
   check('分片数量正确', task.totalChunks === totalChunks, `total=${task.totalChunks}, expected=${totalChunks}`)
 
@@ -211,6 +222,9 @@ try {
 
   const detailAfterUpload = await api(`/tasks/${task.id}`, { token: alice.token })
   check('上传完成后状态为 COMPLETED', detailAfterUpload.task.uploadStatus === 'COMPLETED')
+  check('任务详情返回密级编码与名称',
+    detailAfterUpload.task.securityLevelCode === 'B' && detailAfterUpload.task.securityLevelName === '内部',
+    JSON.stringify({ code: detailAfterUpload.task.securityLevelCode, name: detailAfterUpload.task.securityLevelName }))
   check('真实文件类型已识别', Boolean(detailAfterUpload.task.detectedMimeType),
     `mime=${detailAfterUpload.task.detectedMimeType}`)
   check('下载次数限制已生效', detailAfterUpload.task.maxDownloads === 1)
@@ -422,6 +436,10 @@ try {
   })
   check('批量创建返回父任务与 2 个子任务',
     batch.totalFiles === 2 && batch.children.length === 2 && batch.status === 'DRAFT')
+  check('批次未传密级默认 B 且子任务继承',
+    batch.securityLevelCode === 'B'
+    && batch.children.every((child) => child.securityLevelCode === 'B' && child.securityLevelName === '内部'),
+    JSON.stringify({ code: batch.securityLevelCode, children: batch.children.map((c) => c.securityLevelCode) }))
   const batchChildA = batch.children[0]
   const batchChildB = batch.children[1]
 
@@ -495,12 +513,84 @@ try {
   check('秒传任务摆渡后下载内容 SHA 一致',
     dedupZipFiles['批量-A-副本.bin'] && sha256(dedupZipFiles['批量-A-副本.bin']) === batchShaA)
 
+  // 5.4 密级：显式密级 + 留存天数生成到期时间 + 详情字段
+  const levelPayload = Buffer.alloc(1024, 7)
+  const levelTask = await api('/tasks', {
+    method: 'POST',
+    token: alice.token,
+    body: {
+      title: 'E2E 密级测试',
+      receiverId: bobOption.id,
+      srcZoneCode: 'INNER',
+      dstZoneCode: 'OUTER',
+      fileName: 'e2e-level.bin',
+      fileSize: levelPayload.length,
+      fileSha256: sha256(levelPayload),
+      chunkSize: 1024 * 1024,
+      securityLevelCode: 'A'
+    }
+  })
+  check('显式密级 A 写入任务',
+    levelTask.securityLevelCode === 'A' && levelTask.securityLevelName === '公开',
+    JSON.stringify({ code: levelTask.securityLevelCode, name: levelTask.securityLevelName }))
+  const levelExpireMs = new Date(levelTask.expireAt).getTime() - Date.now()
+  check('密级留存天数生成到期时间（约 30 天）',
+    levelExpireMs > 29 * 86400000 && levelExpireMs < 31 * 86400000,
+    `expireAt=${levelTask.expireAt}`)
+  const levelDetail = await api(`/tasks/${levelTask.id}`, { token: alice.token })
+  check('任务详情返回显式密级编码与名称',
+    levelDetail.task.securityLevelCode === 'A' && levelDetail.task.securityLevelName === '公开')
+  await api(`/tasks/${levelTask.id}/cancel`, { method: 'POST', token: alice.token })
+
   // 6. 审计与统计
   const audits = await api('/audit-logs?keyword=&page=1&size=100', { token: admin.token })
   const actions = audits.items.map((a) => a.action)
   const expectedActions = ['登录系统', '创建传输', '上传完成', '提交审批', '审批通过', '审批驳回', '接收文件', '下载文件']
   check('审计日志覆盖关键动作', expectedActions.every((a) => actions.includes(a)),
     `missing=${expectedActions.filter((a) => !actions.includes(a)).join(',')}`)
+
+  // 6.1 密级管理（admin:access）与留存清理任务注册
+  const adminLevels = await api('/admin/security-levels', { token: admin.token })
+  check('管理端密级列表包含内置密级',
+    adminLevels.some((l) => l.code === 'A' && l.builtin === true),
+    JSON.stringify(adminLevels))
+  const customLevelCode = `E2E_LEVEL_${Date.now().toString().slice(-6)}`
+  const customLevel = await api('/admin/security-levels', {
+    method: 'POST',
+    token: admin.token,
+    body: { code: customLevelCode, name: 'E2E 密级', retentionDays: 15, secureDelete: false, enabled: true }
+  })
+  check('管理员创建自定义密级', customLevel.code === customLevelCode && customLevel.retentionDays === 15,
+    JSON.stringify(customLevel))
+  await api(`/admin/security-levels/${customLevel.id}`, { method: 'DELETE', token: admin.token })
+  const levelsAfterDelete = await api('/admin/security-levels', { token: admin.token })
+  check('自定义密级可删除', !levelsAfterDelete.some((l) => l.code === customLevelCode))
+
+  let builtinLevelDeleteBlocked = false
+  try {
+    await api(`/admin/security-levels/${adminLevels.find((l) => l.code === 'A').id}`,
+      { method: 'DELETE', token: admin.token })
+  } catch {
+    builtinLevelDeleteBlocked = true
+  }
+  check('内置密级不可删除', builtinLevelDeleteBlocked)
+
+  let aliceManageLevelBlocked = false
+  try {
+    await api('/admin/security-levels', {
+      method: 'POST',
+      token: alice.token,
+      body: { code: `NOPE_${Date.now().toString().slice(-6)}`, name: '越权密级' }
+    })
+  } catch {
+    aliceManageLevelBlocked = true
+  }
+  check('普通用户不可管理密级', aliceManageLevelBlocked)
+
+  const jobs = await api('/admin/jobs', { token: admin.token })
+  check('留存到期清理任务已注册并启用',
+    jobs.some((job) => job.code === 'retention-cleanup' && job.enabled === true),
+    JSON.stringify(jobs.map((job) => job.code)))
 
   const stats = await api('/tasks/stats', { token: alice.token })
   check('统计接口返回发件数量', stats.sentTotal >= 2)

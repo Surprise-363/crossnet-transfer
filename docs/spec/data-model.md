@@ -54,6 +54,20 @@ erDiagram
     datetime received_at
     bigint batch_id FK "可空，批量子任务"
     bigint dedup_source_task_id "可空，秒传来源"
+    varchar security_level_code "密级 code 快照，可空"
+    datetime purged_at "留存清理时间，可空"
+  }
+  SECURITY_LEVEL {
+    bigint id PK
+    varchar code UK
+    varchar name
+    int sort_order
+    varchar description
+    int retention_days "0=永久"
+    boolean secure_delete
+    varchar default_flow_code "可空"
+    boolean enabled
+    boolean builtin
   }
   TRANSFER_BATCH {
     bigint id PK
@@ -64,6 +78,7 @@ erDiagram
     bigint receiver_id FK
     varchar sender_zone
     varchar receiver_zone
+    varchar security_level_code "批次密级，子任务继承"
     datetime created_at
   }
   CHUNK_RECORD {
@@ -131,6 +146,9 @@ erDiagram
 - `mail_record.retry_count / next_retry_at`：自动重发退避。
 - `transfer_batch(batch_no UK, title, remark, sender_id, receiver_id, sender_zone, receiver_zone, created_at)`：批量父任务，状态派生不落库；`transfer_task.batch_id` 可空弱关联（无级联删除）。
 - `transfer_task.dedup_source_task_id`：秒传来源任务（可空）；秒传时复制 released 文件到新任务隔离区并置 `upload_status=COMPLETED`。
+- `security_level(code UK, name, sort_order, description, retention_days, secure_delete, default_flow_code, enabled, builtin)`：数据密级；内置种子 A 公开(30)/B 内部(90)/C 秘密(180)/D 机密(365)，builtin=true、enabled=true、default_flow_code 为空。默认密级由 `app.security.default-level`（默认 B）决定。
+- `transfer_task.security_level_code`：创建时密级 code 快照（无外键，密级改名/停用不影响历史任务，展示名回退 code）；`transfer_batch.security_level_code` 为批次密级，子任务继承。
+- `transfer_task.purged_at`：留存到期物理清理时间；非空表示 released 文件已删除且禁止下载。
 - 枚举 Role/NetworkZone 已删除，鉴权改权限点（PermissionCodes）。
 
 - `chunk_record` 唯一键 `(task_id, chunk_index)`。
@@ -188,11 +206,16 @@ stateDiagram-v2
 16. `transfer_task.batch_id` 可空，父子不级联删除；批次内子任务状态独立流转，批量操作逐个推进。
 17. 秒传：`dedup_source_task_id` 非空时表示复用已摆渡文件（`upload_status=COMPLETED`、隔离区 payload 已复制），仅当同 sender/receiver/区域 + 相同 SHA-256 且源任务已摆渡时成立。
 18. 下载计数：`POST /tasks/{id}/download/start` 与旧 `GET /download` 各 +1；Range `download/content` 不计数。
+19. 密级：任务/批次只保存 `security_level_code` 快照；创建时未指定则取系统默认密级且必须存在并启用；批量子任务密级一律继承批次（不重新解析）。
+20. 有效期：显式 `expireDays` 优先（0=无到期）；未传时取密级 `retention_days`（>0 才设置 `expire_at`，0 表示永久不自动清理）。
+21. 清理：`purged_at` 非空的任务 `released_path` 必须为空且文件已删除；`TRANSFERRED/RECEIVED` 且 `expire_at<=now` 且未清理才进入清理候选；清理后下载 403、`permissions.canDownload=false`。B1a 为普通删除，`secure_delete` 仅记录标志。
 
 ## 5. 索引与容量
 
 - `transfer_task(task_no)` 唯一；常用查询：sender/receiver + created_at、status。
 - `transfer_batch(batch_no)` 唯一；`transfer_task(batch_id)` 用于批次子任务聚合。
+- `security_level(code)` 唯一；常用查询 `enabled + sort_order`。
+- 留存清理扫描：`transfer_task(status, expire_at, purged_at)` 组合过滤（TRANSFERRED/RECEIVED + expire_at<=now + purged_at is null）。
 - `chunk_record(task_id, chunk_index)` 唯一。
 - `total_chunks` 上限 20000；5MB 分片约支持 100GB 单文件。
 - 单次 HTTP 上传限制 64MB；分片上限 32MB。

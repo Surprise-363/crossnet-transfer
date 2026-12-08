@@ -85,6 +85,12 @@ const routes = [
         meta: { title: '区域管理' }
       },
       {
+        path: 'levels',
+        name: 'admin-levels',
+        component: () => import('../views/AdminSecurityLevelsView.vue'),
+        meta: { title: '密级管理' }
+      },
+      {
         path: 'flows',
         name: 'admin-flows',
         component: () => import('../views/AdminFlowsView.vue'),

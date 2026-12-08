@@ -90,6 +90,7 @@ export const EVENT_META = {
   TYPE_BLOCKED: { label: '类型拦截', type: 'danger' },
   DEDUP: { label: '秒传（同安全域去重）', type: 'success' },
   DOWNLOAD_STARTED: { label: '开始下载', type: 'primary' },
+  RETENTION_PURGED: { label: '留存到期清理', type: 'danger' },
   REMINDER: { label: '超时提醒', type: 'warning' }
 }
 

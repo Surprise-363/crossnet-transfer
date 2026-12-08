@@ -320,6 +320,13 @@ async function submitDelegate() {
               <span class="value">{{ task.receiverName }}（{{ task.receiverZoneName || zoneLabel(task.receiverZone) }}）</span>
             </div>
             <div class="detail-item">
+              <span class="label">数据密级</span>
+              <span class="value">
+                {{ task.securityLevelCode || '默认' }} · {{ task.securityLevelName || '-' }}
+                <el-tag v-if="task.purgedAt" type="danger" size="small" effect="plain">已按留存策略清理</el-tag>
+              </span>
+            </div>
+            <div class="detail-item">
               <span class="label">创建时间</span>
               <span class="value">{{ formatTime(task.createdAt) }}</span>
             </div>

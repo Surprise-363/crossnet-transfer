@@ -48,5 +48,8 @@ public record TaskDto(
         String currentNodeName,
         Long batchId,
         Long dedupSourceTaskId,
-        boolean dedup) {
+        boolean dedup,
+        String securityLevelCode,
+        String securityLevelName,
+        Instant purgedAt) {
 }

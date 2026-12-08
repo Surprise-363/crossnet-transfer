@@ -49,6 +49,7 @@ app:
   security:
     blocked-extensions: ${BLOCKED_EXTENSIONS:exe,bat,cmd,com,scr,pif,msi,jar,js,vbs,ps1,sh,apk,dll,lnk,reg}
     trusted-proxies: ${TRUSTED_PROXIES:127.0.0.1/32,192.168.113.103/32,192.168.113.104/32}
+    default-level: ${DEFAULT_SECURITY_LEVEL:B}
   transfer:
     default-expire-days: ${DEFAULT_EXPIRE_DAYS:7}
     default-max-downloads: ${DEFAULT_MAX_DOWNLOADS:0}

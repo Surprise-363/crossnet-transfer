@@ -85,6 +85,15 @@ export const flowApi = {
   options: () => http.get('/flows')
 }
 
+export const securityLevelApi = {
+  // 已登录用户可选的启用密级 [{code,name,sortOrder,retentionDays}]
+  options: () => http.get('/security-levels'),
+  adminList: () => http.get('/admin/security-levels'),
+  create: (payload) => http.post('/admin/security-levels', payload),
+  update: (id, payload) => http.put(`/admin/security-levels/${id}`, payload),
+  remove: (id) => http.delete(`/admin/security-levels/${id}`)
+}
+
 export const jobApi = {
   list: () => http.get('/admin/jobs'),
   update: (id, payload) => http.put(`/admin/jobs/${id}`, payload),
